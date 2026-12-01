@@ -66,8 +66,8 @@ def shared_qss() -> str:
         background-color: {SURFACE_CARD};
         border: 1px solid {BORDER_SUBTLE_QSS};
         border-radius: 12px;
-        margin-top: 18px;
-        padding: 16px 14px 14px 14px;
+        margin-top: 14px;
+        padding: 14px 12px 10px 12px;
         font-weight: 600;
         color: {TEXT_PRIMARY};
     }}
@@ -75,7 +75,7 @@ def shared_qss() -> str:
         subcontrol-origin: margin;
         subcontrol-position: top left;
         left: 12px;
-        top: 2px;
+        top: 1px;
         padding: 0 6px;
         color: {TEXT_MUTED};
         font-size: 11px;
@@ -91,18 +91,66 @@ def shared_qss() -> str:
     }}
     QComboBox, QSpinBox, QLineEdit, QKeySequenceEdit {{
         background-color: {SURFACE_OBSIDIAN};
-        color: {TEXT_PRIMARY};
+        color: #F3F4F6;
         border: 1px solid {BORDER_SUBTLE_QSS};
         border-radius: 8px;
-        padding: 6px 10px;
+        padding: 5px 10px;
         min-height: 20px;
+    }}
+    QKeySequenceEdit QLineEdit {{
+        background-color: transparent;
+        color: #F3F4F6;
+        border: none;
+        padding: 0px;
+        selection-background-color: {ACCENT_FOCUS};
+        selection-color: #FFFFFF;
+    }}
+    QComboBox:hover, QSpinBox:hover, QLineEdit:hover, QKeySequenceEdit:hover {{
+        border: 1px solid rgba(255, 255, 255, 0.24);
+        background-color: #181B22;
     }}
     QComboBox:focus, QSpinBox:focus, QLineEdit:focus, QKeySequenceEdit:focus {{
         border: 1px solid {ACCENT_FOCUS};
     }}
     QComboBox::drop-down {{
         border: none;
-        width: 22px;
+        width: 24px;
+        background: transparent;
+    }}
+    QComboBox::down-arrow {{
+        image: none;
+        border: none;
+    }}
+    QSpinBox::up-button, QSpinBox::down-button {{
+        background: transparent;
+        border: none;
+        width: 18px;
+    }}
+    QSpinBox::up-arrow, QSpinBox::down-arrow {{
+        image: none;
+        border: none;
+    }}
+    QScrollArea {{
+        background: transparent;
+        border: none;
+    }}
+    QScrollBar:vertical {{
+        background: transparent;
+        width: 6px;
+        margin: 4px 0px;
+    }}
+    QScrollBar::handle:vertical {{
+        background: rgba(255, 255, 255, 0.20);
+        border-radius: 3px;
+        min-height: 28px;
+    }}
+    QScrollBar::handle:vertical:hover {{
+        background: rgba(255, 255, 255, 0.36);
+    }}
+    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+    QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
+        background: transparent;
+        height: 0px;
     }}
     QComboBox QAbstractItemView {{
         background-color: {SURFACE_CARD};

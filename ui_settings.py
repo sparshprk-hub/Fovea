@@ -1,11 +1,11 @@
-"""Dark-themed Settings and Custom Timer modals with pill switches and preset editors."""
+"""Dark-themed Settings and Custom Timer modals with scroll area, pill switches, and preset editors."""
 
 from __future__ import annotations
 
 import sys
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QKeySequence, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
     QSlider,
     QSpinBox,
     QVBoxLayout,
@@ -40,6 +41,8 @@ from config import (
 )
 from ui_theme import ACCENT_FOCUS, TEXT_MUTED, TEXT_PRIMARY, make_font, shared_qss
 
+CHEVRON_COLOR = QColor("#9CA3AF")
+
 
 def format_hotkey_for_display(raw: str) -> str:
     """Normalize a Qt/user shortcut string into clean OS-friendly display text."""
@@ -51,13 +54,56 @@ def format_hotkey_for_display(raw: str) -> str:
     return text
 
 
+def hotkey_to_qkeysequence(hotkey_str: str) -> QKeySequence:
+    """Convert stored hotkey text ('Ctrl+Alt+F' / 'Cmd+Option+F') into a non-empty QKeySequence."""
+    text = (hotkey_str or "").strip() or default_start_hotkey()
+    qt_seq = text.replace("Cmd+", "Ctrl+" if sys.platform == "darwin" else "Meta+").replace(
+        "Option+", "Alt+"
+    )
+    seq = QKeySequence(qt_seq)
+    if seq.isEmpty():
+        seq = QKeySequence("Ctrl+Alt+F")
+    return seq
+
+
+class StyledComboBox(QComboBox):
+    """QComboBox with crisp antialiased #9CA3AF dropdown chevron."""
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(CHEVRON_COLOR, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        cx = self.width() - 13.0
+        cy = self.height() / 2.0 + 1.0
+        painter.drawPolyline([QPointF(cx - 4.0, cy - 2.5), QPointF(cx, cy + 2.0), QPointF(cx + 4.0, cy - 2.5)])
+
+
+class StyledSpinBox(QSpinBox):
+    """QSpinBox with crisp antialiased #9CA3AF up/down chevrons."""
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(CHEVRON_COLOR, 1.35, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        cx = self.width() - 10.0
+        mid_y = self.height() / 2.0
+        # Up chevron
+        painter.drawPolyline([QPointF(cx - 3.0, mid_y - 3.0), QPointF(cx, mid_y - 6.0), QPointF(cx + 3.0, mid_y - 3.0)])
+        # Down chevron
+        painter.drawPolyline([QPointF(cx - 3.0, mid_y + 3.0), QPointF(cx, mid_y + 6.0), QPointF(cx + 3.0, mid_y + 3.0)])
+
+
 class ToggleSwitch(QCheckBox):
     """Pill-style toggle switch matching the dark obsidian UI."""
 
     def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
         super().__init__(text, parent)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setMinimumHeight(26)
+        self.setMinimumHeight(24)
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         painter = QPainter(self)
@@ -99,32 +145,52 @@ def _make_divider(parent: QWidget) -> QFrame:
 
 
 class SettingsDialog(QDialog):
-    """Unified dark-mode Settings modal for shortcuts, presets, pill themes, and audio."""
+    """Scrollable dark-mode Settings modal with pinned header and Cancel/Save footer."""
 
     def __init__(self, config: AppConfig, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Fovea Settings")
-        self.setMinimumWidth(520)
         self.setModal(True)
         self.setStyleSheet(shared_qss())
 
+        screen = QGuiApplication.primaryScreen()
+        avail_h = screen.availableGeometry().height() if screen is not None else 768
+        target_h = min(620, max(440, avail_h - 120))
+        self.setMinimumSize(480, min(460, target_h))
+        self.resize(520, target_h)
+
         self._config = AppConfig.from_dict(config.to_dict())
-        self._preset_rows: list[tuple[QLineEdit, QSpinBox, QSpinBox]] = []
+        self._preset_rows: list[tuple[QLineEdit, StyledSpinBox, StyledSpinBox]] = []
         self._build_ui()
         self._load_from_config()
 
     def _build_ui(self) -> None:
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 18, 20, 18)
-        layout.setSpacing(12)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 16)
+        root.setSpacing(10)
 
+        # Pinned top header
         title = QLabel("Fovea Settings", self)
         title.setFont(make_font(18, QFont.Weight.DemiBold))
-        layout.addWidget(title)
+        root.addWidget(title)
+
+        # Scrollable middle container
+        self.scroll_area = QScrollArea(self)
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+
+        self.scroll_content = QWidget(self.scroll_area)
+        self.scroll_content.setStyleSheet("background: transparent;")
+        content_layout = QVBoxLayout(self.scroll_content)
+        content_layout.setContentsMargins(0, 0, 6, 4)
+        content_layout.setSpacing(10)
 
         # Card 1: Quick Start Shortcut
-        hotkey_group = QGroupBox("QUICK START SHORTCUT", self)
+        hotkey_group = QGroupBox("QUICK START SHORTCUT", self.scroll_content)
         hk_layout = QHBoxLayout(hotkey_group)
+        hk_layout.setContentsMargins(10, 6, 10, 6)
         hk_layout.setSpacing(10)
 
         hk_hint = QLabel("Global Start / Pause:", hotkey_group)
@@ -132,6 +198,7 @@ class SettingsDialog(QDialog):
 
         self.hotkey_edit = QKeySequenceEdit(hotkey_group)
         self.hotkey_edit.setMaximumSequenceLength(1)
+        self._configure_hotkey_widget_palette()
 
         self.hotkey_reset_btn = QPushButton("Reset", hotkey_group)
         self.hotkey_reset_btn.clicked.connect(self._reset_hotkey)
@@ -139,13 +206,14 @@ class SettingsDialog(QDialog):
         hk_layout.addWidget(hk_hint)
         hk_layout.addWidget(self.hotkey_edit, stretch=1)
         hk_layout.addWidget(self.hotkey_reset_btn)
-        layout.addWidget(hotkey_group)
+        content_layout.addWidget(hotkey_group)
 
         # Card 2: 3 Editable Quick-Start Presets
-        presets_group = QGroupBox("QUICK-START PRESETS", self)
+        presets_group = QGroupBox("QUICK-START PRESETS", self.scroll_content)
         grid = QGridLayout(presets_group)
-        grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(8)
+        grid.setContentsMargins(10, 6, 10, 6)
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(6)
 
         for col, header in enumerate(("Name", "Focus", "Break")):
             lbl = QLabel(header, presets_group)
@@ -155,10 +223,10 @@ class SettingsDialog(QDialog):
         for row in range(3):
             name_edit = QLineEdit(presets_group)
             name_edit.setMaxLength(32)
-            focus_spin = QSpinBox(presets_group)
+            focus_spin = StyledSpinBox(presets_group)
             focus_spin.setRange(MIN_FOCUS_MINUTES, MAX_FOCUS_MINUTES)
             focus_spin.setSuffix(" min")
-            break_spin = QSpinBox(presets_group)
+            break_spin = StyledSpinBox(presets_group)
             break_spin.setRange(MIN_SHORT_BREAK_MINUTES, MAX_SHORT_BREAK_MINUTES)
             break_spin.setSuffix(" min")
 
@@ -167,16 +235,17 @@ class SettingsDialog(QDialog):
             grid.addWidget(break_spin, row + 1, 2)
             self._preset_rows.append((name_edit, focus_spin, break_spin))
 
-        layout.addWidget(presets_group)
+        content_layout.addWidget(presets_group)
 
         # Card 3: Floating Pill & Ambient Sound
-        visuals_group = QGroupBox("PILL APPEARANCE & AMBIENT SOUND", self)
+        visuals_group = QGroupBox("PILL APPEARANCE \u2022 AMBIENT SOUND", self.scroll_content)
         v_grid = QGridLayout(visuals_group)
-        v_grid.setHorizontalSpacing(12)
-        v_grid.setVerticalSpacing(10)
+        v_grid.setContentsMargins(10, 6, 10, 6)
+        v_grid.setHorizontalSpacing(10)
+        v_grid.setVerticalSpacing(8)
 
         v_grid.addWidget(QLabel("Pill Theme", visuals_group), 0, 0)
-        self.pill_theme_combo = QComboBox(visuals_group)
+        self.pill_theme_combo = StyledComboBox(visuals_group)
         self.pill_theme_combo.addItems(list(PILL_THEMES))
         v_grid.addWidget(self.pill_theme_combo, 0, 1, 1, 2)
 
@@ -194,7 +263,7 @@ class SettingsDialog(QDialog):
         v_grid.addWidget(_make_divider(visuals_group), 2, 0, 1, 3)
 
         v_grid.addWidget(QLabel("Ambient Sound", visuals_group), 3, 0)
-        self.ambient_combo = QComboBox(visuals_group)
+        self.ambient_combo = StyledComboBox(visuals_group)
         self.ambient_combo.addItems(list(AMBIENT_MODES))
         v_grid.addWidget(self.ambient_combo, 3, 1, 1, 2)
 
@@ -209,16 +278,17 @@ class SettingsDialog(QDialog):
         v_grid.addWidget(self.ambient_volume_slider, 4, 1)
         v_grid.addWidget(self.ambient_volume_label, 4, 2)
 
-        layout.addWidget(visuals_group)
+        content_layout.addWidget(visuals_group)
 
         # Card 4: Window & Focus Behavior (3-tier focus mode + pill toggle switches)
-        behavior_group = QGroupBox("BEHAVIOR & AUDIO", self)
+        behavior_group = QGroupBox("BEHAVIOR \u2022 AUDIO", self.scroll_content)
         b_layout = QVBoxLayout(behavior_group)
-        b_layout.setSpacing(8)
+        b_layout.setContentsMargins(10, 6, 10, 6)
+        b_layout.setSpacing(6)
 
         mode_row = QHBoxLayout()
         mode_row.addWidget(QLabel("Focus Mode", behavior_group))
-        self.focus_mode_combo = QComboBox(behavior_group)
+        self.focus_mode_combo = StyledComboBox(behavior_group)
         self.focus_mode_combo.addItem("Strict — Fullscreen + Lockdown", "strict")
         self.focus_mode_combo.addItem("Normal — Fullscreen + Out Watchdog", "normal")
         self.focus_mode_combo.addItem("Lenient — Lightweight Floating Timer", "lenient")
@@ -234,9 +304,16 @@ class SettingsDialog(QDialog):
         b_layout.addWidget(self.pill_checkbox)
         b_layout.addWidget(self.close_window_checkbox)
         b_layout.addWidget(self.mute_checkbox)
-        layout.addWidget(behavior_group)
+        content_layout.addWidget(behavior_group)
+        content_layout.addStretch(1)
 
+        self.scroll_area.setWidget(self.scroll_content)
+        root.addWidget(self.scroll_area, stretch=1)
+
+        # Pinned bottom footer outside scroll area
+        root.addWidget(_make_divider(self))
         btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(0, 4, 0, 0)
         btn_row.addStretch(1)
         self.cancel_btn = QPushButton("Cancel", self)
         self.cancel_btn.clicked.connect(self.reject)
@@ -248,14 +325,29 @@ class SettingsDialog(QDialog):
 
         btn_row.addWidget(self.cancel_btn)
         btn_row.addWidget(self.save_btn)
-        layout.addLayout(btn_row)
+        root.addLayout(btn_row)
+
+    def _configure_hotkey_widget_palette(self) -> None:
+        pal = self.hotkey_edit.palette()
+        light_text = QColor("#F3F4F6")
+        muted_ph = QColor("#8E96A4")
+        dark_base = QColor("#14161B")
+        pal.setColor(QPalette.ColorRole.Text, light_text)
+        pal.setColor(QPalette.ColorRole.WindowText, light_text)
+        pal.setColor(QPalette.ColorRole.PlaceholderText, muted_ph)
+        pal.setColor(QPalette.ColorRole.Base, dark_base)
+        self.hotkey_edit.setPalette(pal)
+
+        inner_edit = self.hotkey_edit.findChild(QLineEdit)
+        if inner_edit is not None:
+            inner_edit.setPalette(pal)
+            inner_edit.setPlaceholderText("Click & press keys...")
 
     def _reset_hotkey(self) -> None:
         self._set_hotkey_edit(default_start_hotkey())
 
     def _set_hotkey_edit(self, hotkey_str: str) -> None:
-        qt_seq = hotkey_str.replace("Cmd+", "Meta+").replace("Option+", "Alt+")
-        self.hotkey_edit.setKeySequence(QKeySequence(qt_seq))
+        self.hotkey_edit.setKeySequence(hotkey_to_qkeysequence(hotkey_str))
 
     def _load_from_config(self) -> None:
         self._set_hotkey_edit(self._config.start_hotkey)

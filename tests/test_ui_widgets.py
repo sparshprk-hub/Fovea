@@ -8,8 +8,8 @@ import uuid
 
 import pytest
 from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QIcon, QImage, QKeySequence, QMouseEvent
-from PySide6.QtWidgets import QApplication, QDialog, QSystemTrayIcon
+from PySide6.QtGui import QIcon, QImage, QKeySequence, QMouseEvent, QPalette
+from PySide6.QtWidgets import QApplication, QDialog, QGroupBox, QSystemTrayIcon
 
 from audio_engine import AmbientSoundEngine
 from config import AMBIENT_MODES, PILL_THEMES, AppConfig
@@ -143,6 +143,16 @@ def test_settings_dialog_and_tray_icon_rendering(qapp: QApplication) -> None:
     cfg = AppConfig()
     dlg = SettingsDialog(cfg)
     assert dlg.windowTitle() == "Fovea Settings"
+    assert dlg.height() <= 620
+    assert dlg.scroll_area.widgetResizable() is True
+    assert dlg.scroll_area.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+    assert dlg.save_btn.parent() is dlg
+    assert dlg.cancel_btn.parent() is dlg
+    assert not dlg.hotkey_edit.keySequence().isEmpty()
+    assert dlg.hotkey_edit.palette().color(QPalette.ColorRole.Text).name().lower() == "#f3f4f6"
+    for box in dlg.findChildren(QGroupBox):
+        assert "&" not in box.title()
+
     dlg.hotkey_edit.setKeySequence(QKeySequence("Ctrl+Shift+P"))
     dlg._preset_rows[0][0].setText("Quick")
     dlg._preset_rows[0][1].setValue(35)
