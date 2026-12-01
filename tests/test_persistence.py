@@ -19,6 +19,13 @@ from config import (
 from dnd_manager import DndManager, MacOSDndBackend, MockDndBackend
 from shortcut_manager import build_macos_launch_agent_plist
 from sound_engine import MacOSSoundBackend, NullSoundBackend, SoundEngine
+from stats_manager import (
+    build_90_day_heatmap,
+    build_receipt_data,
+    compute_current_streak,
+    compute_focus_out_ratio,
+    intensity_level,
+)
 from stats_store import StatsStore
 
 
@@ -27,14 +34,28 @@ def test_config_defaults_presets_and_pill_coordinates(tmp_path: Path) -> None:
     mgr = ConfigManager(cfg_path)
 
     cfg = mgr.load()
-    assert cfg.active_preset == "Pomodoro"
-    assert BUILTIN_PRESETS["Pomodoro"].focus_minutes == 25
+    assert cfg.active_preset == "Sprint"
+    assert cfg.active_preset_index == 0
+    assert [p.name for p in cfg.presets] == ["Sprint", "Deep Work", "Exam Prep"]
+    assert BUILTIN_PRESETS["Sprint"].focus_minutes == 25
     assert BUILTIN_PRESETS["Deep Work"].focus_minutes == 50
+    assert BUILTIN_PRESETS["Exam Prep"].focus_minutes == 90
+    assert cfg.pill_theme == "Obsidian"
+    assert cfg.pill_resting_opacity == 30
+    assert cfg.ambient_mode == "Off"
+    assert cfg.focus_mode == "normal"
     assert cfg.close_window_on_end is False
     assert cfg.strict_window_focus is False
 
-    cfg.active_preset = "Custom"
-    cfg.custom_preset = PresetConfig("Custom", focus_minutes=999, short_break_minutes=0, long_break_minutes=20, cycles_before_long_break=3)
+    # Edit preset #2 and switch to it + configure pill theme, opacity, hotkey, ambient
+    cfg.presets[1] = PresetConfig("Thesis", focus_minutes=60, short_break_minutes=12, long_break_minutes=25, cycles_before_long_break=3)
+    cfg.active_preset_index = 1
+    cfg.active_preset = "Thesis"
+    cfg.pill_theme = "Frosted Glass"
+    cfg.pill_resting_opacity = 45
+    cfg.start_hotkey = "Ctrl+Shift+F"
+    cfg.ambient_mode = "Brown Noise"
+    cfg.ambient_volume = 60
     cfg.pill_x = 420
     cfg.pill_y = 24
     cfg.strict_window_focus = True
@@ -43,14 +64,28 @@ def test_config_defaults_presets_and_pill_coordinates(tmp_path: Path) -> None:
     mgr.save(cfg)
 
     reloaded = mgr.load()
-    assert reloaded.active_preset == "Custom"
-    assert reloaded.custom_preset.focus_minutes == 180  # clamped max
-    assert reloaded.custom_preset.short_break_minutes == 1  # clamped min
+    assert reloaded.active_preset == "Thesis"
+    assert reloaded.active_preset_index == 1
+    assert reloaded.active_preset_config().focus_minutes == 60
+    assert reloaded.active_preset_config().short_break_minutes == 12
+    assert reloaded.pill_theme == "Frosted Glass"
+    assert reloaded.pill_resting_opacity == 45
+    assert reloaded.start_hotkey == "Ctrl+Shift+F"
+    assert reloaded.ambient_mode == "Brown Noise"
+    assert reloaded.ambient_volume == 60
     assert reloaded.pill_x == 420
     assert reloaded.pill_y == 24
     assert reloaded.strict_window_focus is True
+    assert reloaded.focus_mode == "strict"
     assert reloaded.close_window_on_end is True
     assert reloaded.mute_sounds is True
+
+    # Explicit lenient mode persists cleanly
+    reloaded.set_focus_mode("lenient")
+    mgr.save(reloaded)
+    lenient_cfg = mgr.load()
+    assert lenient_cfg.focus_mode == "lenient"
+    assert lenient_cfg.strict_window_focus is False
 
 
 def test_config_corrupt_json_recovery(tmp_path: Path) -> None:
@@ -58,8 +93,47 @@ def test_config_corrupt_json_recovery(tmp_path: Path) -> None:
     cfg_path.write_text("{corrupt json!!!", encoding="utf-8")
     mgr = ConfigManager(cfg_path)
     cfg = mgr.load()
-    assert cfg.active_preset == "Pomodoro"
+    assert cfg.active_preset == "Sprint"
     assert cfg.show_floating_pill is True
+
+
+def test_90_day_heatmap_streak_and_ratio_aggregation(tmp_path: Path) -> None:
+    store = StatsStore(tmp_path / "stats.json")
+    today = date(2026, 12, 1)
+
+    store.record_completed_session(130 * 60, target_date=today)
+    store.record_out_of_fullscreen(10 * 60, target_date=today)
+    store.record_completed_session(45 * 60, target_date=today - timedelta(days=1))
+    store.record_completed_session(15 * 60, target_date=today - timedelta(days=2))
+    # Day -3 is empty -> breaks streak at 3
+    store.record_completed_session(75 * 60, target_date=today - timedelta(days=4))
+
+    assert intensity_level(0) == 0
+    assert intensity_level(15) == 1
+    assert intensity_level(45) == 2
+    assert intensity_level(75) == 3
+    assert intensity_level(130) == 4
+
+    heatmap = build_90_day_heatmap(store, today=today)
+    assert len(heatmap) == 90
+    assert heatmap[0].day == today - timedelta(days=89)
+    assert heatmap[-1].day == today
+    assert heatmap[-1].level == 4
+    assert heatmap[-2].level == 2
+    assert heatmap[-3].level == 1
+    assert heatmap[-4].level == 0
+    assert heatmap[-5].level == 3
+
+    assert compute_current_streak(store, today=today) == 3
+    pct, label = compute_focus_out_ratio(store, target_date=today)
+    assert round(pct) == 93
+    assert label == "93% Focus"
+
+    receipt = build_receipt_data(store, target_date=today)
+    assert receipt.completed_sessions == 1
+    assert receipt.total_focus_seconds == 130 * 60
+    assert receipt.out_seconds == 10 * 60
+    assert receipt.current_streak == 3
 
 
 def test_stats_store_daily_aggregation_and_corrupt_recovery(tmp_path: Path) -> None:

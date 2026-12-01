@@ -75,6 +75,18 @@ MIN_LONG_BREAK_MINUTES = 1
 MAX_LONG_BREAK_MINUTES = 90
 MIN_CYCLES = 1
 MAX_CYCLES = 12
+MIN_PILL_OPACITY = 15
+MAX_PILL_OPACITY = 60
+
+PILL_THEMES: tuple[str, ...] = ("Obsidian", "Frosted Glass", "Amber", "Minimal Text-Only")
+AMBIENT_MODES: tuple[str, ...] = ("Off", "Brown Noise", "White Noise", "Soft Rain")
+FOCUS_MODES: tuple[str, ...] = ("strict", "normal", "lenient")
+
+
+def default_start_hotkey(platform: str | None = None) -> str:
+    """Return the platform-appropriate default global Start/Pause hotkey label."""
+    plat = sys.platform if platform is None else platform
+    return "Cmd+Option+F" if plat == "darwin" else "Ctrl+Alt+F"
 
 
 def _clamp_int(value: Any, low: int, high: int, default: int) -> int:
@@ -97,8 +109,9 @@ class PresetConfig:
 
     def clamped(self) -> PresetConfig:
         """Return a copy with durations clamped within safe min/max bounds."""
+        clean_name = str(self.name).strip()[:32] or "Preset"
         return PresetConfig(
-            name=str(self.name),
+            name=clean_name,
             focus_minutes=_clamp_int(self.focus_minutes, MIN_FOCUS_MINUTES, MAX_FOCUS_MINUTES, 25),
             short_break_minutes=_clamp_int(
                 self.short_break_minutes, MIN_SHORT_BREAK_MINUTES, MAX_SHORT_BREAK_MINUTES, 5
@@ -111,23 +124,39 @@ class PresetConfig:
             ),
         )
 
+    def tray_label(self) -> str:
+        """Format preset for display in the tray menu, e.g. 'Sprint (25 / 5)'."""
+        return f"{self.name} ({self.focus_minutes} / {self.short_break_minutes})"
 
-BUILTIN_PRESETS: dict[str, PresetConfig] = {
-    "Pomodoro": PresetConfig(
-        name="Pomodoro",
-        focus_minutes=25,
-        short_break_minutes=5,
-        long_break_minutes=15,
-        cycles_before_long_break=4,
-    ),
-    "Deep Work": PresetConfig(
-        name="Deep Work",
-        focus_minutes=50,
-        short_break_minutes=10,
-        long_break_minutes=20,
-        cycles_before_long_break=3,
-    ),
-}
+
+def default_presets() -> list[PresetConfig]:
+    """Return the 3 default editable quick-start presets."""
+    return [
+        PresetConfig(
+            name="Sprint",
+            focus_minutes=25,
+            short_break_minutes=5,
+            long_break_minutes=15,
+            cycles_before_long_break=4,
+        ),
+        PresetConfig(
+            name="Deep Work",
+            focus_minutes=50,
+            short_break_minutes=10,
+            long_break_minutes=20,
+            cycles_before_long_break=3,
+        ),
+        PresetConfig(
+            name="Exam Prep",
+            focus_minutes=90,
+            short_break_minutes=15,
+            long_break_minutes=30,
+            cycles_before_long_break=2,
+        ),
+    ]
+
+
+BUILTIN_PRESETS: dict[str, PresetConfig] = {p.name: p for p in default_presets()}
 
 DEFAULT_CUSTOM_PRESET = PresetConfig(
     name="Custom",
@@ -142,9 +171,19 @@ DEFAULT_CUSTOM_PRESET = PresetConfig(
 class AppConfig:
     """Application settings and persisted UI state."""
 
-    active_preset: str = "Pomodoro"
-    custom_preset: PresetConfig = field(default_factory=lambda: PresetConfig(**asdict(DEFAULT_CUSTOM_PRESET)))
+    presets: list[PresetConfig] = field(default_factory=default_presets)
+    active_preset_index: int = 0
+    active_preset: str = "Sprint"
+    custom_preset: PresetConfig = field(
+        default_factory=lambda: PresetConfig(**asdict(DEFAULT_CUSTOM_PRESET))
+    )
+    start_hotkey: str = field(default_factory=default_start_hotkey)
+    pill_theme: str = "Obsidian"
+    pill_resting_opacity: int = 30
+    ambient_mode: str = "Off"
+    ambient_volume: int = 35
     show_floating_pill: bool = True
+    focus_mode: str = "normal"
     strict_window_focus: bool = False
     close_window_on_end: bool = False
     mute_sounds: bool = False
@@ -153,20 +192,50 @@ class AppConfig:
 
     def active_preset_config(self) -> PresetConfig:
         """Return the resolved PresetConfig for the currently selected preset."""
-        if self.active_preset in BUILTIN_PRESETS:
-            return BUILTIN_PRESETS[self.active_preset]
         if self.active_preset == "Custom":
             return self.custom_preset.clamped()
-        return BUILTIN_PRESETS["Pomodoro"]
+        if 0 <= self.active_preset_index < len(self.presets):
+            return self.presets[self.active_preset_index].clamped()
+        for preset in self.presets:
+            if preset.name == self.active_preset:
+                return preset.clamped()
+        return (self.presets[0] if self.presets else default_presets()[0]).clamped()
+
+    def set_focus_mode(self, mode: str) -> None:
+        """Set 3-tier focus mode ('strict', 'normal', 'lenient') and sync strict flag."""
+        clean = mode if mode in FOCUS_MODES else "normal"
+        self.focus_mode = clean
+        self.strict_window_focus = clean == "strict"
+
+    def effective_focus_mode(self) -> str:
+        """Return normalized focus_mode respecting legacy strict_window_focus mutations."""
+        mode = self.focus_mode if self.focus_mode in FOCUS_MODES else "normal"
+        if self.strict_window_focus and mode != "strict":
+            return "strict"
+        return mode
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize configuration to a JSON-compatible dictionary."""
         custom = self.custom_preset.clamped()
+        presets_list = [p.clamped() for p in (self.presets or default_presets())[:3]]
+        while len(presets_list) < 3:
+            presets_list.append(default_presets()[len(presets_list)])
+        mode = self.effective_focus_mode()
         return {
+            "presets": [asdict(p) for p in presets_list],
+            "active_preset_index": self.active_preset_index,
             "active_preset": self.active_preset,
             "custom_preset": asdict(custom),
+            "start_hotkey": self.start_hotkey,
+            "pill_theme": self.pill_theme,
+            "pill_resting_opacity": _clamp_int(
+                self.pill_resting_opacity, MIN_PILL_OPACITY, MAX_PILL_OPACITY, 30
+            ),
+            "ambient_mode": self.ambient_mode,
+            "ambient_volume": _clamp_int(self.ambient_volume, 0, 100, 35),
             "show_floating_pill": bool(self.show_floating_pill),
-            "strict_window_focus": bool(self.strict_window_focus),
+            "focus_mode": mode,
+            "strict_window_focus": mode == "strict",
             "close_window_on_end": bool(self.close_window_on_end),
             "mute_sounds": bool(self.mute_sounds),
             "pill_x": self.pill_x,
@@ -179,9 +248,44 @@ class AppConfig:
         if not isinstance(data, dict):
             return cls()
 
-        preset_name = str(data.get("active_preset", "Pomodoro"))
-        if preset_name not in (*BUILTIN_PRESETS.keys(), "Custom"):
-            preset_name = "Pomodoro"
+        defaults = default_presets()
+        raw_presets = data.get("presets")
+        presets: list[PresetConfig] = []
+        if isinstance(raw_presets, list):
+            for idx, item in enumerate(raw_presets[:3]):
+                fb = defaults[idx]
+                if isinstance(item, dict):
+                    presets.append(
+                        PresetConfig(
+                            name=str(item.get("name") or fb.name).strip()[:32] or fb.name,
+                            focus_minutes=_clamp_int(
+                                item.get("focus_minutes"),
+                                MIN_FOCUS_MINUTES,
+                                MAX_FOCUS_MINUTES,
+                                fb.focus_minutes,
+                            ),
+                            short_break_minutes=_clamp_int(
+                                item.get("short_break_minutes"),
+                                MIN_SHORT_BREAK_MINUTES,
+                                MAX_SHORT_BREAK_MINUTES,
+                                fb.short_break_minutes,
+                            ),
+                            long_break_minutes=_clamp_int(
+                                item.get("long_break_minutes"),
+                                MIN_LONG_BREAK_MINUTES,
+                                MAX_LONG_BREAK_MINUTES,
+                                fb.long_break_minutes,
+                            ),
+                            cycles_before_long_break=_clamp_int(
+                                item.get("cycles_before_long_break"),
+                                MIN_CYCLES,
+                                MAX_CYCLES,
+                                fb.cycles_before_long_break,
+                            ),
+                        )
+                    )
+        while len(presets) < 3:
+            presets.append(defaults[len(presets)])
 
         raw_custom = data.get("custom_preset", {})
         if not isinstance(raw_custom, dict):
@@ -215,6 +319,40 @@ class AppConfig:
             ),
         )
 
+        # Resolve active_preset and active_preset_index cleanly (including legacy "Pomodoro")
+        raw_name = str(data.get("active_preset", presets[0].name))
+        if raw_name == "Pomodoro":
+            raw_name = presets[0].name
+        raw_idx = data.get("active_preset_index")
+        if raw_name == "Custom":
+            active_idx = -1
+            preset_name = "Custom"
+        else:
+            matched_idx = next(
+                (i for i, p in enumerate(presets) if p.name == raw_name),
+                None,
+            )
+            if matched_idx is not None:
+                active_idx = matched_idx
+                preset_name = presets[matched_idx].name
+            elif isinstance(raw_idx, int) and 0 <= raw_idx < len(presets):
+                active_idx = raw_idx
+                preset_name = presets[raw_idx].name
+            else:
+                active_idx = 0
+                preset_name = presets[0].name
+
+        raw_hotkey = str(data.get("start_hotkey") or "").strip()
+        start_hotkey = raw_hotkey if raw_hotkey else default_start_hotkey()
+
+        pill_theme = str(data.get("pill_theme", "Obsidian"))
+        if pill_theme not in PILL_THEMES:
+            pill_theme = "Obsidian"
+
+        ambient_mode = str(data.get("ambient_mode", "Off"))
+        if ambient_mode not in AMBIENT_MODES:
+            ambient_mode = "Off"
+
         pill_x_raw = data.get("pill_x")
         pill_y_raw = data.get("pill_y")
         try:
@@ -226,11 +364,30 @@ class AppConfig:
         except (TypeError, ValueError):
             pill_y = None
 
+        raw_mode = str(data.get("focus_mode", "")).strip().lower()
+        legacy_strict = bool(data.get("strict_window_focus", False))
+        if raw_mode in FOCUS_MODES:
+            focus_mode = raw_mode
+        elif legacy_strict:
+            focus_mode = "strict"
+        else:
+            focus_mode = "normal"
+
         return cls(
+            presets=presets,
+            active_preset_index=active_idx,
             active_preset=preset_name,
             custom_preset=custom,
+            start_hotkey=start_hotkey,
+            pill_theme=pill_theme,
+            pill_resting_opacity=_clamp_int(
+                data.get("pill_resting_opacity"), MIN_PILL_OPACITY, MAX_PILL_OPACITY, 30
+            ),
+            ambient_mode=ambient_mode,
+            ambient_volume=_clamp_int(data.get("ambient_volume"), 0, 100, 35),
             show_floating_pill=bool(data.get("show_floating_pill", True)),
-            strict_window_focus=bool(data.get("strict_window_focus", False)),
+            focus_mode=focus_mode,
+            strict_window_focus=(focus_mode == "strict"),
             close_window_on_end=bool(data.get("close_window_on_end", False)),
             mute_sounds=bool(data.get("mute_sounds", False)),
             pill_x=pill_x,

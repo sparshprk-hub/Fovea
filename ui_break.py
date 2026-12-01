@@ -5,13 +5,23 @@ from __future__ import annotations
 from PySide6.QtCore import (
     QEasingCurve,
     QElapsedTimer,
+    QPointF,
     QPropertyAnimation,
     QRectF,
     QTimer,
     Qt,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QMouseEvent, QPainter, QPainterPath, QPen
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QGuiApplication,
+    QMouseEvent,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QRadialGradient,
+)
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -24,6 +34,7 @@ from PySide6.QtWidgets import (
 from timer_engine import TimerState
 from window_manager import apply_macos_fullscreen_overlay_behavior
 from ui_theme import (
+    ACCENT_AMBER,
     ACCENT_BREAK,
     ACCENT_DANGER,
     ACCENT_FOCUS,
@@ -32,6 +43,7 @@ from ui_theme import (
     TEXT_MUTED,
     TEXT_PRIMARY,
     make_font,
+    make_mono_digits_font,
     shared_qss,
 )
 
@@ -152,10 +164,10 @@ class HoldToSkipButton(QWidget):
             painter.save()
             painter.setClipPath(path)
             fill_w = self.width() * self._progress
-            painter.fillRect(QRectF(0.0, 0.0, fill_w, self.height()), QColor(ACCENT_DANGER))
+            painter.fillRect(QRectF(0.0, 0.0, fill_w, self.height()), QColor(217, 155, 38, 195))
             painter.restore()
 
-        border_color = QColor(ACCENT_DANGER) if self._holding else QColor(255, 255, 255, 26)
+        border_color = QColor(ACCENT_AMBER) if self._holding else QColor(255, 255, 255, 26)
         painter.setPen(QPen(border_color, 1.0))
         painter.drawPath(path)
 
@@ -225,7 +237,7 @@ class BreakOverlay(QWidget):
         root.addStretch(1)
 
         center = QVBoxLayout()
-        center.setSpacing(20)
+        center.setSpacing(24)
         center.setAlignment(Qt.AlignmentFlag.AlignHCenter)
 
         self.brand_label = QLabel("FOVEA", self)
@@ -246,7 +258,7 @@ class BreakOverlay(QWidget):
 
         self.countdown_label = QLabel("05:00", self)
         self.countdown_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.countdown_label.setFont(make_font(56, QFont.Weight.Light, tabular=True))
+        self.countdown_label.setFont(make_mono_digits_font(56, QFont.Weight.Light))
         self.countdown_label.setStyleSheet(f"color: {TEXT_PRIMARY};")
         center.addWidget(self.countdown_label, alignment=Qt.AlignmentFlag.AlignHCenter)
 
@@ -376,4 +388,10 @@ class BreakOverlay(QWidget):
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         painter = QPainter(self)
-        painter.fillRect(self.rect(), BREAK_BACKDROP_QCOLOR)
+        center = QPointF(self.width() / 2.0, self.height() / 2.0)
+        radius = max(1.0, max(self.width(), self.height()) * 0.65)
+        grad = QRadialGradient(center, radius)
+        grad.setColorAt(0.0, QColor(22, 26, 36, 228))
+        grad.setColorAt(0.65, QColor(12, 14, 20, 240))
+        grad.setColorAt(1.0, QColor(7, 8, 12, 248))
+        painter.fillRect(self.rect(), grad)

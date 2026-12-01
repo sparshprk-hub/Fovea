@@ -84,6 +84,8 @@ def main() -> int:
         f"{ico_path}{os.pathsep}assets",
         "--hidden-import",
         "PySide6.QtNetwork",
+        "--hidden-import",
+        "PySide6.QtMultimedia",
     ]
 
     if sys.platform == "win32":

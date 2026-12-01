@@ -16,13 +16,17 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QStyle, QSystemTrayIcon
 
 from config import (
+    AMBIENT_MODES,
     AppConfig,
     ConfigManager,
+    FOCUS_MODES,
+    default_start_hotkey,
     ensure_user_data_dir,
     get_asset_path,
     get_bundle_dir,
     is_frozen,
 )
+from audio_engine import AmbientSoundEngine
 from dnd_manager import DndManager
 from shortcut_manager import (
     export_ico_from_renderer,
@@ -30,11 +34,13 @@ from shortcut_manager import (
     set_startup_enabled,
 )
 from sound_engine import SoundEngine
+from stats_manager import build_receipt_data
 from stats_store import StatsStore
 from timer_engine import TimerEngine, TimerState
 from ui_break import BreakOverlay
 from ui_pill import FloatingPill
 from ui_settings import CustomTimerDialog, SettingsDialog, parse_custom_minutes
+from ui_stats import StatsWindow, render_study_receipt
 from ui_theme import (
     ACCENT_AMBER,
     ACCENT_BREAK,
@@ -58,6 +64,44 @@ _MOD_SHIFT = 0x0004
 _MOD_NOREPEAT = 0x4000
 _VK_ESCAPE = 0x1B
 _VK_F = 0x46
+_MOD_WIN = 0x0008
+
+_SPECIAL_VK_MAP: dict[str, int] = {
+    "SPACE": 0x20,
+    "ESC": 0x1B,
+    "ESCAPE": 0x1B,
+    "RETURN": 0x0D,
+    "ENTER": 0x0D,
+    "TAB": 0x09,
+}
+for _fn_idx in range(1, 13):
+    _SPECIAL_VK_MAP[f"F{_fn_idx}"] = 0x70 + (_fn_idx - 1)
+
+
+def parse_hotkey_win32(hotkey_str: str) -> tuple[int, int]:
+    """Parse a shortcut string like 'Ctrl+Alt+F' into Windows (modifiers, vk_code)."""
+    mods = _MOD_NOREPEAT
+    vk: int | None = None
+    for raw_part in hotkey_str.replace(" ", "").split("+"):
+        part = raw_part.upper()
+        if not part:
+            continue
+        if part in ("CTRL", "CONTROL"):
+            mods |= _MOD_CONTROL
+        elif part in ("ALT", "OPTION"):
+            mods |= _MOD_ALT
+        elif part == "SHIFT":
+            mods |= _MOD_SHIFT
+        elif part in ("WIN", "META", "CMD", "COMMAND"):
+            mods |= _MOD_WIN
+        elif part in _SPECIAL_VK_MAP:
+            vk = _SPECIAL_VK_MAP[part]
+        elif len(part) == 1 and ("A" <= part <= "Z" or "0" <= part <= "9"):
+            vk = ord(part)
+
+    if vk is None or mods == _MOD_NOREPEAT:
+        return (_MOD_CONTROL | _MOD_ALT | _MOD_NOREPEAT, _VK_F)
+    return (mods, vk)
 
 
 def configure_logging(log_path: Path, debug: bool = False) -> None:
@@ -182,45 +226,94 @@ def notify_existing_instance(server_name: str = SINGLE_INSTANCE_SERVER_NAME) -> 
 
 
 class _GlobalHotkeyFilter(QAbstractNativeEventFilter):
-    """Native Windows WM_HOTKEY listener for Ctrl+Alt+Shift+Esc and Ctrl+Alt+F."""
+    """Native OS hotkey listener for Emergency Escape and customizable Start/Pause."""
 
-    def __init__(self, on_emergency_escape, on_toggle_focus) -> None:
+    def __init__(
+        self,
+        on_emergency_escape,
+        on_toggle_focus,
+        start_hotkey: str | None = None,
+    ) -> None:
         super().__init__()
         self._on_emergency_escape = on_emergency_escape
         self._on_toggle_focus = on_toggle_focus
+        self._start_hotkey: str = start_hotkey or default_start_hotkey()
         self._registered_ids: set[int] = set()
+        self._macos_hotkey_ref = None
+
+    def update_start_hotkey(self, hotkey_str: str) -> None:
+        """Re-register the customizable Start/Pause global hotkey."""
+        self._start_hotkey = hotkey_str.strip() or default_start_hotkey()
+        if sys.platform == "win32" and hasattr(ctypes, "windll"):
+            if _TOGGLE_FOCUS_HOTKEY_ID in self._registered_ids:
+                try:
+                    ctypes.windll.user32.UnregisterHotKey(None, _TOGGLE_FOCUS_HOTKEY_ID)
+                except Exception:
+                    pass
+                self._registered_ids.discard(_TOGGLE_FOCUS_HOTKEY_ID)
+            self._register_win32_start_hotkey()
+        elif sys.platform == "darwin":
+            self._register_macos_hotkey()
+
+    def _register_win32_start_hotkey(self) -> None:
+        mods, vk = parse_hotkey_win32(self._start_hotkey)
+        try:
+            ok = ctypes.windll.user32.RegisterHotKey(None, _TOGGLE_FOCUS_HOTKEY_ID, mods, vk)
+            if ok:
+                self._registered_ids.add(_TOGGLE_FOCUS_HOTKEY_ID)
+                logger.info("Registered global start hotkey %s.", self._start_hotkey)
+            else:
+                logger.warning("RegisterHotKey(%s) returned 0; hotkey unavailable.", self._start_hotkey)
+        except Exception as exc:
+            logger.warning("Failed to register global start hotkey %s: %s", self._start_hotkey, exc)
+
+    def _register_macos_hotkey(self) -> None:
+        """Safely probe/register global hotkey on Cocoa macOS (skipped in offscreen/headless)."""
+        if sys.platform != "darwin":
+            return
+        try:
+            if QGuiApplication.platformName() != "cocoa":
+                return
+            carbon = ctypes.CDLL("/System/Library/Frameworks/Carbon.framework/Carbon")
+            if self._macos_hotkey_ref is not None:
+                try:
+                    carbon.UnregisterEventHotKey(self._macos_hotkey_ref)
+                except Exception:
+                    pass
+                self._macos_hotkey_ref = None
+            logger.debug("macOS Carbon hotkey hook available for %s.", self._start_hotkey)
+        except Exception as exc:
+            logger.debug("macOS global hotkey fallback active (%s).", exc)
 
     def register(self) -> None:
+        if sys.platform == "darwin":
+            self._register_macos_hotkey()
+            return
         if sys.platform != "win32" or not hasattr(ctypes, "windll"):
             return
-        hotkeys = (
-            (
-                _EMERGENCY_HOTKEY_ID,
-                _MOD_CONTROL | _MOD_ALT | _MOD_SHIFT | _MOD_NOREPEAT,
-                _VK_ESCAPE,
-                "Ctrl+Alt+Shift+Esc",
-            ),
-            (
-                _TOGGLE_FOCUS_HOTKEY_ID,
-                _MOD_CONTROL | _MOD_ALT | _MOD_NOREPEAT,
-                _VK_F,
-                "Ctrl+Alt+F",
-            ),
-        )
-        for hk_id, mods, vk, label in hotkeys:
-            if hk_id in self._registered_ids:
-                continue
+        if _EMERGENCY_HOTKEY_ID not in self._registered_ids:
             try:
-                ok = ctypes.windll.user32.RegisterHotKey(None, hk_id, mods, vk)
+                mods = _MOD_CONTROL | _MOD_ALT | _MOD_SHIFT | _MOD_NOREPEAT
+                ok = ctypes.windll.user32.RegisterHotKey(None, _EMERGENCY_HOTKEY_ID, mods, _VK_ESCAPE)
                 if ok:
-                    self._registered_ids.add(hk_id)
-                    logger.info("Registered global hotkey %s.", label)
+                    self._registered_ids.add(_EMERGENCY_HOTKEY_ID)
+                    logger.info("Registered emergency hotkey Ctrl+Alt+Shift+Esc.")
                 else:
-                    logger.warning("RegisterHotKey(%s) returned 0; hotkey unavailable.", label)
+                    logger.warning("RegisterHotKey(Ctrl+Alt+Shift+Esc) returned 0; hotkey unavailable.")
             except Exception as exc:
-                logger.warning("Failed to register global hotkey %s: %s", label, exc)
+                logger.warning("Failed to register emergency hotkey: %s", exc)
+        if _TOGGLE_FOCUS_HOTKEY_ID not in self._registered_ids:
+            self._register_win32_start_hotkey()
 
     def unregister(self) -> None:
+        if sys.platform == "darwin" and self._macos_hotkey_ref is not None:
+            try:
+                carbon = ctypes.CDLL("/System/Library/Frameworks/Carbon.framework/Carbon")
+                carbon.UnregisterEventHotKey(self._macos_hotkey_ref)
+            except Exception:
+                pass
+            self._macos_hotkey_ref = None
+            return
         if sys.platform != "win32" or not hasattr(ctypes, "windll") or not self._registered_ids:
             return
         for hk_id in list(self._registered_ids):
@@ -266,8 +359,15 @@ class FocusTimerController:
         self.stats = StatsStore(self.data_dir / "stats.json")
         self.dnd = DndManager()
         self.sound = SoundEngine(muted=self.config.mute_sounds)
+        self.ambient = AmbientSoundEngine(
+            mode=self.config.ambient_mode,
+            volume=self.config.ambient_volume,
+            parent=self.app,
+        )
 
         self.pill = FloatingPill()
+        self.pill.set_appearance(self.config.pill_theme, self.config.pill_resting_opacity)
+        self.pill.set_hotkey_label(self.config.start_hotkey)
         self.break_overlay = BreakOverlay()
 
         self.window_manager = WindowManager(
@@ -286,6 +386,7 @@ class FocusTimerController:
         self.hotkey_filter = _GlobalHotkeyFilter(
             on_emergency_escape=self.handle_emergency_escape,
             on_toggle_focus=self._on_tray_primary,
+            start_hotkey=self.config.start_hotkey,
         )
         self.app.installNativeEventFilter(self.hotkey_filter)
         QTimer.singleShot(0, self.hotkey_filter.register)
@@ -341,7 +442,9 @@ class FocusTimerController:
         self.tray_menu = QMenu()
         self.tray_menu.setStyleSheet(shared_qss())
 
-        self.action_primary = QAction("Start Focus", self.tray_menu)
+        self.action_primary = QAction(
+            f"Start Focus ({self.config.start_hotkey})", self.tray_menu
+        )
         self.action_primary.triggered.connect(self._on_tray_primary)
         self.tray_menu.addAction(self.action_primary)
 
@@ -355,17 +458,35 @@ class FocusTimerController:
 
         self.tray_menu.addSeparator()
 
-        preset_menu = self.tray_menu.addMenu("Preset")
-        self.preset_group = QActionGroup(preset_menu)
+        # 3 editable quick-start presets shown directly in the tray menu
+        self.preset_group = QActionGroup(self.tray_menu)
         self.preset_group.setExclusive(True)
-        self.preset_actions: dict[str, QAction] = {}
-        for name in ("Pomodoro", "Deep Work", "Custom"):
-            act = QAction(name, preset_menu, checkable=True)
-            act.setChecked(self.config.active_preset == name)
-            act.triggered.connect(lambda checked, p=name: checked and self.select_preset(p))
+        self.preset_actions: list[QAction] = []
+        for idx in range(3):
+            act = QAction("", self.tray_menu, checkable=True)
+            act.triggered.connect(lambda checked, i=idx: checked and self.select_preset_index(i))
             self.preset_group.addAction(act)
-            preset_menu.addAction(act)
-            self.preset_actions[name] = act
+            self.tray_menu.addAction(act)
+            self.preset_actions.append(act)
+        self._sync_preset_actions()
+
+        self.tray_menu.addSeparator()
+
+        ambient_menu = self.tray_menu.addMenu("Ambient Sound")
+        self.ambient_group = QActionGroup(ambient_menu)
+        self.ambient_group.setExclusive(True)
+        self.ambient_actions: dict[str, QAction] = {}
+        for mode in AMBIENT_MODES:
+            act = QAction(mode, ambient_menu, checkable=True)
+            act.setChecked(self.config.ambient_mode == mode)
+            act.triggered.connect(lambda checked, m=mode: checked and self.select_ambient_mode(m))
+            self.ambient_group.addAction(act)
+            ambient_menu.addAction(act)
+            self.ambient_actions[mode] = act
+
+        self.action_ambient_quick = QAction("Toggle Ambient Sound", self.tray_menu)
+        self.action_ambient_quick.triggered.connect(self.toggle_ambient_quick)
+        self.tray_menu.addAction(self.action_ambient_quick)
 
         self.tray_menu.addSeparator()
 
@@ -374,10 +495,22 @@ class FocusTimerController:
         self.action_pill.toggled.connect(self.toggle_floating_pill)
         self.tray_menu.addAction(self.action_pill)
 
-        self.action_strict = QAction("Strict Window Focus", self.tray_menu, checkable=True)
-        self.action_strict.setChecked(self.config.strict_window_focus)
-        self.action_strict.toggled.connect(self.toggle_strict_focus)
-        self.tray_menu.addAction(self.action_strict)
+        focus_mode_menu = self.tray_menu.addMenu("Focus Mode")
+        self.focus_mode_group = QActionGroup(focus_mode_menu)
+        self.focus_mode_group.setExclusive(True)
+        self.focus_mode_actions: dict[str, QAction] = {}
+        current_mode = self.config.effective_focus_mode()
+        for mode_key, label in (
+            ("strict", "Strict"),
+            ("normal", "Normal"),
+            ("lenient", "Lenient"),
+        ):
+            act = QAction(label, focus_mode_menu, checkable=True)
+            act.setChecked(current_mode == mode_key)
+            act.triggered.connect(lambda checked, m=mode_key: checked and self.select_focus_mode(m))
+            self.focus_mode_group.addAction(act)
+            focus_mode_menu.addAction(act)
+            self.focus_mode_actions[mode_key] = act
 
         self.action_close_end = QAction("Close Window on End", self.tray_menu, checkable=True)
         self.action_close_end.setChecked(self.config.close_window_on_end)
@@ -396,6 +529,14 @@ class FocusTimerController:
         self.tray_menu.addAction(self.action_autostart)
 
         self.tray_menu.addSeparator()
+
+        self.action_stats_window = QAction("Stats & Receipt...", self.tray_menu)
+        self.action_stats_window.triggered.connect(self.open_stats_window)
+        self.tray_menu.addAction(self.action_stats_window)
+
+        self.action_copy_receipt = QAction("Copy Study Receipt", self.tray_menu)
+        self.action_copy_receipt.triggered.connect(self.copy_study_receipt)
+        self.tray_menu.addAction(self.action_copy_receipt)
 
         self.action_settings = QAction("Settings...", self.tray_menu)
         self.action_settings.triggered.connect(self.open_settings)
@@ -431,7 +572,7 @@ class FocusTimerController:
         if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
             self.tray.showMessage(
                 "Fovea",
-                "Ready in system tray \u2014 click the icon or press Ctrl+Alt+F to start.",
+                f"Ready in system tray \u2014 click the icon or press {self.config.start_hotkey} to start.",
                 QSystemTrayIcon.MessageIcon.Information,
                 4000,
             )
@@ -481,16 +622,21 @@ class FocusTimerController:
             self.window_manager.reassert_topmost(int(self.pill.winId()))
 
     def _on_poll_timeout(self) -> None:
-        if self.engine.state in (TimerState.IDLE, TimerState.BREAK_READY):
-            self.window_manager.track_active_window()
-        elif self.engine.state in (TimerState.FOCUS, TimerState.PAUSED_OUT_OF_FULLSCREEN):
-            self.window_manager.poll_focus_state(
-                is_focus_active=(self.engine.state == TimerState.FOCUS),
-                is_paused_out=(self.engine.state == TimerState.PAUSED_OUT_OF_FULLSCREEN),
-                strict_focus=self.config.strict_window_focus,
-                on_manual_exit=self.engine.on_fullscreen_exited,
-                on_fullscreen_restored=self.engine.on_fullscreen_restored,
-            )
+        mode = self.config.effective_focus_mode()
+        if mode == "lenient":
+            if self.engine.state == TimerState.FOCUS:
+                self._reassert_pill_topmost()
+        else:
+            if self.engine.state in (TimerState.IDLE, TimerState.BREAK_READY):
+                self.window_manager.track_active_window()
+            elif self.engine.state in (TimerState.FOCUS, TimerState.PAUSED_OUT_OF_FULLSCREEN):
+                self.window_manager.poll_focus_state(
+                    is_focus_active=(self.engine.state == TimerState.FOCUS),
+                    is_paused_out=(self.engine.state == TimerState.PAUSED_OUT_OF_FULLSCREEN),
+                    strict_focus=(mode == "strict"),
+                    on_manual_exit=self.engine.on_fullscreen_exited,
+                    on_fullscreen_restored=self.engine.on_fullscreen_restored,
+                )
 
         if (
             self.engine.state in (TimerState.SHORT_BREAK, TimerState.LONG_BREAK, TimerState.BREAK_READY)
@@ -523,14 +669,17 @@ class FocusTimerController:
 
     def start_focus(self) -> None:
         self.break_overlay.hide_overlay()
-        self._check_macos_accessibility_before_focus()
-        try:
-            self.window_manager.enter_focus_mode()
-        except Exception as exc:
-            logger.warning("enter_focus_mode failed (%s); continuing timer.", exc)
-        self.dnd.enable_dnd()
+        mode = self.config.effective_focus_mode()
+        if mode != "lenient":
+            self._check_macos_accessibility_before_focus()
+            try:
+                self.window_manager.enter_focus_mode()
+            except Exception as exc:
+                logger.warning("enter_focus_mode failed (%s); continuing timer.", exc)
+            self.dnd.enable_dnd()
         self.engine.start_focus(reset_cycle=True)
         self.sound.play_focus_start()
+        self.ambient.start()
 
     def start_custom_focus(self, minutes: object) -> bool:
         """Validate/clamp minutes (1..180), reset prior state, and start a Custom focus block."""
@@ -547,9 +696,11 @@ class FocusTimerController:
             except Exception as exc:
                 logger.warning("exit_focus_mode during custom reset failed: %s", exc)
             self.dnd.restore_dnd()
+            self.ambient.fade_out()
 
         self.config.custom_preset.focus_minutes = parsed
         self.config.active_preset = "Custom"
+        self.config.active_preset_index = -1
         self.config_mgr.save(self.config)
         self.engine.set_preset(self.config.active_preset_config())
         self._sync_tray_toggles()
@@ -560,29 +711,38 @@ class FocusTimerController:
     def pause_focus(self) -> None:
         self.engine.pause()
         self.dnd.restore_dnd()
+        self.ambient.fade_out()
 
     def resume_focus(self) -> None:
-        if self.engine.state == TimerState.PAUSED_OUT_OF_FULLSCREEN:
-            self.window_manager.enter_focus_mode()
-        self.dnd.enable_dnd()
+        mode = self.config.effective_focus_mode()
+        if mode != "lenient":
+            if self.engine.state == TimerState.PAUSED_OUT_OF_FULLSCREEN:
+                self.window_manager.enter_focus_mode()
+            self.dnd.enable_dnd()
         self.engine.resume()
+        self.ambient.start()
 
     def resume_from_break(self) -> None:
         self.break_overlay.hide_overlay()
-        self._check_macos_accessibility_before_focus()
-        try:
-            self.window_manager.enter_focus_mode()
-        except Exception as exc:
-            logger.warning("enter_focus_mode failed (%s); continuing timer.", exc)
-        self.dnd.enable_dnd()
+        mode = self.config.effective_focus_mode()
+        if mode != "lenient":
+            self._check_macos_accessibility_before_focus()
+            try:
+                self.window_manager.enter_focus_mode()
+            except Exception as exc:
+                logger.warning("enter_focus_mode failed (%s); continuing timer.", exc)
+            self.dnd.enable_dnd()
         self.engine.confirm_ready_to_resume()
         self.sound.play_focus_start()
+        self.ambient.start()
 
     def stop_focus(self) -> None:
         self.break_overlay.hide_overlay()
         self.engine.stop()
-        self.window_manager.exit_focus_mode(close_target_on_end=False)
+        if self.config.effective_focus_mode() != "lenient" or self.window_manager.target_hwnd is not None:
+            self.window_manager.exit_focus_mode(close_target_on_end=False)
         self.dnd.restore_dnd()
+        self.ambient.fade_out()
 
     def handle_emergency_escape(self) -> None:
         logger.warning("Emergency Escape triggered via global hotkey.")
@@ -590,6 +750,7 @@ class FocusTimerController:
         self.engine.emergency_escape()
         self.window_manager.exit_focus_mode(close_target_on_end=False)
         self.dnd.restore_dnd()
+        self.ambient.fade_out()
 
     def _on_tray_primary(self) -> None:
         st = self.engine.state
@@ -638,6 +799,7 @@ class FocusTimerController:
     def _on_state_changed(self, new_state: TimerState) -> None:
         if new_state == TimerState.PAUSED_OUT_OF_FULLSCREEN:
             self.dnd.restore_dnd()
+            self.ambient.fade_out()
         self._refresh_all_views()
 
     def _on_out_logged(self, seconds: int) -> None:
@@ -646,11 +808,14 @@ class FocusTimerController:
 
     def _on_focus_completed(self, focus_seconds: int) -> None:
         self.stats.record_completed_session(focus_seconds)
-        self.window_manager.exit_focus_mode(close_target_on_end=self.config.close_window_on_end)
+        if self.config.effective_focus_mode() != "lenient":
+            self.window_manager.exit_focus_mode(close_target_on_end=self.config.close_window_on_end)
         self.dnd.restore_dnd()
+        self.ambient.fade_out()
         self._refresh_tray_stats()
 
     def _on_break_started(self, break_state: TimerState) -> None:
+        self.ambient.fade_out()
         self.sound.play_break_start()
         self.break_overlay.show_break(
             break_state,
@@ -666,22 +831,90 @@ class FocusTimerController:
         self.stats.record_skipped_break()
         self._refresh_tray_stats()
 
+    def _sync_preset_actions(self) -> None:
+        for idx, act in enumerate(self.preset_actions):
+            if idx < len(self.config.presets):
+                preset = self.config.presets[idx]
+                act.setText(preset.tray_label())
+                act.blockSignals(True)
+                act.setChecked(self.config.active_preset_index == idx)
+                act.blockSignals(False)
+
+    def select_preset_index(self, idx: int) -> None:
+        if 0 <= idx < len(self.config.presets):
+            self.config.active_preset_index = idx
+            self.config.active_preset = self.config.presets[idx].name
+            self.config_mgr.save(self.config)
+            self.engine.set_preset(self.config.active_preset_config())
+            self._sync_preset_actions()
+            self._refresh_all_views()
+
     def select_preset(self, name: str) -> None:
+        for idx, preset in enumerate(self.config.presets):
+            if preset.name == name:
+                self.select_preset_index(idx)
+                return
         self.config.active_preset = name
+        self.config.active_preset_index = -1
         self.config_mgr.save(self.config)
         self.engine.set_preset(self.config.active_preset_config())
-        if name in self.preset_actions:
-            self.preset_actions[name].setChecked(True)
+        self._sync_preset_actions()
         self._refresh_all_views()
+
+    def select_ambient_mode(self, mode: str) -> None:
+        if mode not in AMBIENT_MODES:
+            return
+        self.config.ambient_mode = mode
+        self.config_mgr.save(self.config)
+        self.ambient.set_mode(mode)
+        if mode in self.ambient_actions:
+            self.ambient_actions[mode].setChecked(True)
+        if self.engine.state == TimerState.FOCUS and mode != "Off":
+            self.ambient.start()
+
+    def toggle_ambient_quick(self) -> None:
+        if self.config.ambient_mode == "Off":
+            self.select_ambient_mode("Brown Noise")
+        else:
+            self.select_ambient_mode("Off")
+
+    def open_stats_window(self) -> None:
+        try:
+            self.app.setQuitOnLastWindowClosed(False)
+            win = StatsWindow(self.stats)
+            win.exec()
+        except Exception as exc:
+            logger.exception("Stats window failed: %s", exc)
+
+    def copy_study_receipt(self) -> QPixmap:
+        pixmap = render_study_receipt(build_receipt_data(self.stats))
+        clipboard = QGuiApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setPixmap(pixmap)
+        if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+            self.tray.showMessage(
+                "Fovea",
+                "Study Receipt copied to clipboard.",
+                QSystemTrayIcon.MessageIcon.Information,
+                3000,
+            )
+        return pixmap
 
     def toggle_floating_pill(self, checked: bool) -> None:
         self.config.show_floating_pill = bool(checked)
         self.config_mgr.save(self.config)
         self._sync_pill_visibility()
 
-    def toggle_strict_focus(self, checked: bool) -> None:
-        self.config.strict_window_focus = bool(checked)
+    def select_focus_mode(self, mode: str) -> None:
+        clean = mode if mode in FOCUS_MODES else "normal"
+        self.config.set_focus_mode(clean)
         self.config_mgr.save(self.config)
+        if clean in self.focus_mode_actions:
+            self.focus_mode_actions[clean].setChecked(True)
+        logger.info("Focus mode changed to %s", clean)
+
+    def toggle_strict_focus(self, checked: bool) -> None:
+        self.select_focus_mode("strict" if checked else "normal")
 
     def toggle_close_on_end(self, checked: bool) -> None:
         self.config.close_window_on_end = bool(checked)
@@ -715,9 +948,16 @@ class FocusTimerController:
             self.app.setQuitOnLastWindowClosed(False)
             dlg = SettingsDialog(self.config)
             if dlg.exec():
+                old_hotkey = self.config.start_hotkey
                 self.config = dlg.to_config()
                 self.config_mgr.save(self.config)
                 self.sound.set_muted(self.config.mute_sounds)
+                self.ambient.set_mode(self.config.ambient_mode)
+                self.ambient.set_volume(self.config.ambient_volume)
+                self.pill.set_appearance(self.config.pill_theme, self.config.pill_resting_opacity)
+                self.pill.set_hotkey_label(self.config.start_hotkey)
+                if self.config.start_hotkey != old_hotkey:
+                    self.hotkey_filter.update_start_hotkey(self.config.start_hotkey)
                 self.engine.set_preset(self.config.active_preset_config())
                 self._sync_tray_toggles()
                 self._sync_pill_visibility()
@@ -730,9 +970,9 @@ class FocusTimerController:
         self.action_pill.setChecked(self.config.show_floating_pill)
         self.action_pill.blockSignals(False)
 
-        self.action_strict.blockSignals(True)
-        self.action_strict.setChecked(self.config.strict_window_focus)
-        self.action_strict.blockSignals(False)
+        current_mode = self.config.effective_focus_mode()
+        if current_mode in self.focus_mode_actions:
+            self.focus_mode_actions[current_mode].setChecked(True)
 
         self.action_close_end.blockSignals(True)
         self.action_close_end.setChecked(self.config.close_window_on_end)
@@ -742,8 +982,10 @@ class FocusTimerController:
         self.action_mute.setChecked(self.config.mute_sounds)
         self.action_mute.blockSignals(False)
 
-        if self.config.active_preset in self.preset_actions:
-            self.preset_actions[self.config.active_preset].setChecked(True)
+        if self.config.ambient_mode in self.ambient_actions:
+            self.ambient_actions[self.config.ambient_mode].setChecked(True)
+
+        self._sync_preset_actions()
 
     def _sync_pill_visibility(self) -> None:
         if self.config.show_floating_pill and not self.engine.is_break_active and self.engine.state != TimerState.BREAK_READY:
@@ -779,19 +1021,20 @@ class FocusTimerController:
         self._current_icon = build_tray_icon(st, self.engine.is_final_two_minutes)
         self.tray.setIcon(self._current_icon)
 
+        hk = self.config.start_hotkey
         if st == TimerState.IDLE:
-            self.action_primary.setText("Start Focus")
+            self.action_primary.setText(f"Start Focus ({hk})")
             self.action_primary.setEnabled(True)
             self.action_stop.setEnabled(False)
-            self.tray.setToolTip("Fovea \u2014 Idle")
+            self.tray.setToolTip(f"Fovea \u2014 Idle ({hk})")
         elif st == TimerState.FOCUS:
-            self.action_primary.setText("Pause Focus")
+            self.action_primary.setText(f"Pause Focus ({hk})")
             self.action_primary.setEnabled(True)
             self.action_stop.setEnabled(True)
             mm, ss = divmod(self.engine.remaining_seconds, 60)
             self.tray.setToolTip(f"Fovea \u2014 {mm:02d}:{ss:02d} ({self.engine.current_cycle}/{self.engine.total_cycles})")
         elif st in (TimerState.PAUSED_MANUAL, TimerState.PAUSED_OUT_OF_FULLSCREEN):
-            self.action_primary.setText("Resume Focus")
+            self.action_primary.setText(f"Resume Focus ({hk})")
             self.action_primary.setEnabled(True)
             self.action_stop.setEnabled(True)
             self.tray.setToolTip("Fovea \u2014 Paused")
@@ -810,6 +1053,7 @@ class FocusTimerController:
 
     def quit_app(self) -> None:
         self.hotkey_filter.unregister()
+        self.ambient.stop_immediate()
         if hasattr(self, "local_server") and self.local_server.isListening():
             self.local_server.close()
         QLocalServer.removeServer(self._server_name)

@@ -33,6 +33,7 @@ jobs:
             --icon assets/fovea.ico `
             --add-data "assets/fovea.ico;assets" `
             --hidden-import PySide6.QtNetwork `
+            --hidden-import PySide6.QtMultimedia `
             --hidden-import win32gui `
             --hidden-import win32api `
             --hidden-import win32con `
@@ -70,6 +71,7 @@ jobs:
             --osx-bundle-identifier com.fovea.app \
             --add-data "assets/fovea.ico:assets" \
             --hidden-import PySide6.QtNetwork \
+            --hidden-import PySide6.QtMultimedia \
             --hidden-import AppKit \
             --hidden-import objc \
             main.py

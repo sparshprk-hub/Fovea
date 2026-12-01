@@ -5,11 +5,14 @@
 A calm, distraction-free desktop focus timer for **Windows 10/11** and **macOS**. Click **Start Focus** from the system tray (or press `Ctrl+Alt+F` on Windows) to minimize distractions, bring your target app into fullscreen, silence notifications, and stay on track with a subtle floating capsule pill.
 
 ## Key Features
-- **Minimal Floating Pill:** Translucent dark capsule (`30%` resting opacity) displaying minutes remaining and cycle count (`24m • 2/4`). Hover to reveal exact `MM:SS` and Pause/Stop controls; smoothly shifts to amber in the final 2 minutes.
-- **Fullscreen Auto-Pause & Out Stopwatch:** Manually exiting fullscreen automatically pauses the countdown and tracks how long you stay out (`Paused • Out 1m`), logging away time when you return or resume.
-- **Calm Full-Screen Break Overlay:** Dark overlay with rotating wellness prompts, `+5 min Break` extension, tactile `Hold 3s to Skip` button (no snooze), and `Ready to Resume` completion gating.
-- **Presets & Local Stats:** Built-in **Pomodoro** (`25m / 5m / 15m × 4`) and **Deep Work** (`50m / 10m / 20m × 3`) presets plus an editable **Custom** preset, Do Not Disturb integration, synthesized sine-wave chimes, and local daily totals in the tray menu.
-- **Emergency Escape:** Press `Ctrl+Alt+Shift+Esc` anytime on Windows to immediately dismiss the break overlay, exit fullscreen, restore DND, and reset to idle.
+- **Global Quick-Start Hotkey:** Launch or pause focus from anywhere (`Ctrl+Alt+F` on Windows, `Cmd+Option+F` on macOS — customizable in Settings and surfaced in the tray menu and pill).
+- **Minimal Floating Pill:** Translucent capsule with 4 themes (**Obsidian**, **Frosted Glass**, **Amber**, **Minimal Text-Only**), adjustable resting opacity (`15%–60%`), soft shadow, and `150ms` hover reveal.
+- **Fullscreen & Virtual Desktop Watchdog:** Auto-pauses if you exit fullscreen or switch virtual desktops, counting away time (`Paused • Out 1m`) until you return.
+- **Calm Break Curtain:** Radial-vignette overlay with tabular numerals, rotating wellness prompts, `+5 min Break` extension, tactile amber `Hold 3s to Skip`, and `Ready to Resume` gating.
+- **3 Editable Quick-Start Presets:** `Sprint (25 / 5)`, `Deep Work (50 / 10)`, and `Exam Prep (90 / 15)` (editable in Settings) plus an ad-hoc **Custom Timer...**.
+- **Built-In Ambient Soundscapes:** Procedural in-memory **Brown Noise**, **White Noise**, and **Soft Rain** loops with smooth fades and zero external audio bloat.
+- **Stats Window & Study Receipt:** 90-day GitHub-style contribution heatmap, streak & focus-to-out ratio cards, and one-click **Copy Study Receipt** PNG card to clipboard.
+- **Emergency Escape:** Press `Ctrl+Alt+Shift+Esc` anytime on Windows to dismiss the break overlay, exit fullscreen, restore DND, and reset to idle.
 
 ---
 

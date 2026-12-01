@@ -38,6 +38,21 @@ def make_font(
     return font
 
 
+def make_mono_digits_font(
+    pixel_size: int,
+    weight: QFont.Weight = QFont.Weight.Light,
+) -> QFont:
+    """Create a monospaced/tabular-numeral font so countdown digits never jitter."""
+    font = QFont()
+    font.setFamilies(["SF Mono", "Cascadia Mono", "Consolas", "Menlo", *FONT_FAMILIES])
+    font.setPixelSize(pixel_size)
+    font.setWeight(weight)
+    font.setFixedPitch(True)
+    font.setKerning(False)
+    font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+    return font
+
+
 def shared_qss() -> str:
     """Return the shared distraction-free dark QSS stylesheet for dialogs and menus."""
     return f"""
@@ -74,7 +89,7 @@ def shared_qss() -> str:
         color: {TEXT_MUTED};
         font-size: 12px;
     }}
-    QComboBox, QSpinBox, QLineEdit {{
+    QComboBox, QSpinBox, QLineEdit, QKeySequenceEdit {{
         background-color: {SURFACE_OBSIDIAN};
         color: {TEXT_PRIMARY};
         border: 1px solid {BORDER_SUBTLE_QSS};
@@ -82,7 +97,7 @@ def shared_qss() -> str:
         padding: 6px 10px;
         min-height: 20px;
     }}
-    QComboBox:focus, QSpinBox:focus, QLineEdit:focus {{
+    QComboBox:focus, QSpinBox:focus, QLineEdit:focus, QKeySequenceEdit:focus {{
         border: 1px solid {ACCENT_FOCUS};
     }}
     QComboBox::drop-down {{
@@ -154,5 +169,29 @@ def shared_qss() -> str:
         height: 1px;
         background: {BORDER_SUBTLE_QSS};
         margin: 5px 8px;
+    }}
+    QSlider::groove:horizontal {{
+        height: 5px;
+        border-radius: 2px;
+        background: rgba(255, 255, 255, 0.12);
+    }}
+    QSlider::sub-page:horizontal {{
+        height: 5px;
+        border-radius: 2px;
+        background: {ACCENT_FOCUS};
+    }}
+    QSlider::handle:horizontal {{
+        width: 14px;
+        height: 14px;
+        margin: -5px 0px;
+        border-radius: 7px;
+        background: {TEXT_PRIMARY};
+        border: 2px solid {ACCENT_FOCUS};
+    }}
+    QFrame#SectionDivider {{
+        background-color: rgba(255, 255, 255, 0.08);
+        max-height: 1px;
+        min-height: 1px;
+        border: none;
     }}
     """

@@ -1,124 +1,241 @@
-"""Dark-themed Settings dialog for presets, custom durations, window behavior, and audio."""
+"""Dark-themed Settings and Custom Timer modals with pill switches and preset editors."""
 
 from __future__ import annotations
 
+import sys
+
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
-    QFormLayout,
+    QFrame,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
+    QKeySequenceEdit,
     QLabel,
     QLineEdit,
     QPushButton,
+    QSlider,
     QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
 from config import (
+    AMBIENT_MODES,
     AppConfig,
-    BUILTIN_PRESETS,
-    MAX_CYCLES,
     MAX_FOCUS_MINUTES,
-    MAX_LONG_BREAK_MINUTES,
+    MAX_PILL_OPACITY,
     MAX_SHORT_BREAK_MINUTES,
-    MIN_CYCLES,
     MIN_FOCUS_MINUTES,
-    MIN_LONG_BREAK_MINUTES,
+    MIN_PILL_OPACITY,
     MIN_SHORT_BREAK_MINUTES,
+    PILL_THEMES,
     PresetConfig,
+    default_presets,
+    default_start_hotkey,
 )
-from ui_theme import make_font, shared_qss
+from ui_theme import ACCENT_FOCUS, TEXT_MUTED, TEXT_PRIMARY, make_font, shared_qss
+
+
+def format_hotkey_for_display(raw: str) -> str:
+    """Normalize a Qt/user shortcut string into clean OS-friendly display text."""
+    text = raw.strip()
+    if not text:
+        return default_start_hotkey()
+    if sys.platform == "darwin":
+        text = text.replace("Meta+", "Cmd+").replace("Alt+", "Option+")
+    return text
+
+
+class ToggleSwitch(QCheckBox):
+    """Pill-style toggle switch matching the dark obsidian UI."""
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMinimumHeight(26)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        track_w, track_h = 38, 20
+        track_y = (self.height() - track_h) / 2.0
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        if self.isChecked():
+            painter.setBrush(QColor(ACCENT_FOCUS))
+        else:
+            painter.setBrush(QColor(255, 255, 255, 36))
+        painter.drawRoundedRect(0.0, track_y, track_w, track_h, track_h / 2.0, track_h / 2.0)
+
+        knob_d = 14.0
+        knob_x = (track_w - knob_d - 3.0) if self.isChecked() else 3.0
+        knob_y = track_y + 3.0
+        painter.setBrush(QColor("#FFFFFF"))
+        painter.drawEllipse(int(round(knob_x)), int(round(knob_y)), int(knob_d), int(knob_d))
+
+        painter.setPen(QColor(TEXT_PRIMARY))
+        painter.setFont(make_font(13, QFont.Weight.Normal))
+        painter.drawText(
+            track_w + 12,
+            0,
+            max(10, self.width() - track_w - 12),
+            self.height(),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            self.text(),
+        )
+
+
+def _make_divider(parent: QWidget) -> QFrame:
+    div = QFrame(parent)
+    div.setObjectName("SectionDivider")
+    div.setFrameShape(QFrame.Shape.HLine)
+    return div
 
 
 class SettingsDialog(QDialog):
-    """Settings modal styled with the shared dark obsidian theme."""
+    """Unified dark-mode Settings modal for shortcuts, presets, pill themes, and audio."""
 
     def __init__(self, config: AppConfig, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Fovea Settings")
-        self.setMinimumWidth(430)
+        self.setMinimumWidth(520)
         self.setModal(True)
         self.setStyleSheet(shared_qss())
 
         self._config = AppConfig.from_dict(config.to_dict())
+        self._preset_rows: list[tuple[QLineEdit, QSpinBox, QSpinBox]] = []
         self._build_ui()
         self._load_from_config()
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(14)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(12)
 
         title = QLabel("Fovea Settings", self)
         title.setFont(make_font(18, QFont.Weight.DemiBold))
         layout.addWidget(title)
 
-        # Group 1: Preset & Custom Durations
-        preset_group = QGroupBox("PRESET & CUSTOM DURATIONS", self)
-        preset_form = QFormLayout(preset_group)
-        preset_form.setSpacing(10)
+        # Card 1: Quick Start Shortcut
+        hotkey_group = QGroupBox("QUICK START SHORTCUT", self)
+        hk_layout = QHBoxLayout(hotkey_group)
+        hk_layout.setSpacing(10)
 
-        self.preset_combo = QComboBox(preset_group)
-        self.preset_combo.addItems(["Pomodoro", "Deep Work", "Custom"])
-        self.preset_combo.currentTextChanged.connect(self._on_preset_changed)
-        preset_form.addRow("Active Preset", self.preset_combo)
+        hk_hint = QLabel("Global Start / Pause:", hotkey_group)
+        hk_hint.setStyleSheet(f"color: {TEXT_MUTED};")
 
-        self.preset_summary_label = QLabel("", preset_group)
-        self.preset_summary_label.setObjectName("MutedLabel")
-        preset_form.addRow("", self.preset_summary_label)
+        self.hotkey_edit = QKeySequenceEdit(hotkey_group)
+        self.hotkey_edit.setMaximumSequenceLength(1)
 
-        self.focus_spin = QSpinBox(preset_group)
-        self.focus_spin.setRange(MIN_FOCUS_MINUTES, MAX_FOCUS_MINUTES)
-        self.focus_spin.setSuffix(" min")
+        self.hotkey_reset_btn = QPushButton("Reset", hotkey_group)
+        self.hotkey_reset_btn.clicked.connect(self._reset_hotkey)
 
-        self.short_break_spin = QSpinBox(preset_group)
-        self.short_break_spin.setRange(MIN_SHORT_BREAK_MINUTES, MAX_SHORT_BREAK_MINUTES)
-        self.short_break_spin.setSuffix(" min")
+        hk_layout.addWidget(hk_hint)
+        hk_layout.addWidget(self.hotkey_edit, stretch=1)
+        hk_layout.addWidget(self.hotkey_reset_btn)
+        layout.addWidget(hotkey_group)
 
-        self.long_break_spin = QSpinBox(preset_group)
-        self.long_break_spin.setRange(MIN_LONG_BREAK_MINUTES, MAX_LONG_BREAK_MINUTES)
-        self.long_break_spin.setSuffix(" min")
+        # Card 2: 3 Editable Quick-Start Presets
+        presets_group = QGroupBox("QUICK-START PRESETS", self)
+        grid = QGridLayout(presets_group)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(8)
 
-        self.cycles_spin = QSpinBox(preset_group)
-        self.cycles_spin.setRange(MIN_CYCLES, MAX_CYCLES)
-        self.cycles_spin.setSuffix(" cycles")
+        for col, header in enumerate(("Name", "Focus", "Break")):
+            lbl = QLabel(header, presets_group)
+            lbl.setObjectName("MutedLabel")
+            grid.addWidget(lbl, 0, col)
 
-        preset_form.addRow("Custom Focus", self.focus_spin)
-        preset_form.addRow("Custom Short Break", self.short_break_spin)
-        preset_form.addRow("Custom Long Break", self.long_break_spin)
-        preset_form.addRow("Custom Cycles", self.cycles_spin)
-        layout.addWidget(preset_group)
+        for row in range(3):
+            name_edit = QLineEdit(presets_group)
+            name_edit.setMaxLength(32)
+            focus_spin = QSpinBox(presets_group)
+            focus_spin.setRange(MIN_FOCUS_MINUTES, MAX_FOCUS_MINUTES)
+            focus_spin.setSuffix(" min")
+            break_spin = QSpinBox(presets_group)
+            break_spin.setRange(MIN_SHORT_BREAK_MINUTES, MAX_SHORT_BREAK_MINUTES)
+            break_spin.setSuffix(" min")
 
-        # Group 2: Window & Focus Behavior
-        behavior_group = QGroupBox("WINDOW & FOCUS BEHAVIOR", self)
-        behavior_layout = QVBoxLayout(behavior_group)
-        behavior_layout.setSpacing(8)
+            grid.addWidget(name_edit, row + 1, 0)
+            grid.addWidget(focus_spin, row + 1, 1)
+            grid.addWidget(break_spin, row + 1, 2)
+            self._preset_rows.append((name_edit, focus_spin, break_spin))
 
-        self.pill_checkbox = QCheckBox("Show Floating Pill", behavior_group)
-        self.strict_focus_checkbox = QCheckBox(
-            "Strict Window Focus (keep target window in foreground)", behavior_group
+        layout.addWidget(presets_group)
+
+        # Card 3: Floating Pill & Ambient Sound
+        visuals_group = QGroupBox("PILL APPEARANCE & AMBIENT SOUND", self)
+        v_grid = QGridLayout(visuals_group)
+        v_grid.setHorizontalSpacing(12)
+        v_grid.setVerticalSpacing(10)
+
+        v_grid.addWidget(QLabel("Pill Theme", visuals_group), 0, 0)
+        self.pill_theme_combo = QComboBox(visuals_group)
+        self.pill_theme_combo.addItems(list(PILL_THEMES))
+        v_grid.addWidget(self.pill_theme_combo, 0, 1, 1, 2)
+
+        v_grid.addWidget(QLabel("Resting Opacity", visuals_group), 1, 0)
+        self.opacity_slider = QSlider(Qt.Orientation.Horizontal, visuals_group)
+        self.opacity_slider.setRange(MIN_PILL_OPACITY, MAX_PILL_OPACITY)
+        self.opacity_value_label = QLabel("30%", visuals_group)
+        self.opacity_value_label.setMinimumWidth(38)
+        self.opacity_slider.valueChanged.connect(
+            lambda val: self.opacity_value_label.setText(f"{val}%")
         )
-        self.close_window_checkbox = QCheckBox(
+        v_grid.addWidget(self.opacity_slider, 1, 1)
+        v_grid.addWidget(self.opacity_value_label, 1, 2)
+
+        v_grid.addWidget(_make_divider(visuals_group), 2, 0, 1, 3)
+
+        v_grid.addWidget(QLabel("Ambient Sound", visuals_group), 3, 0)
+        self.ambient_combo = QComboBox(visuals_group)
+        self.ambient_combo.addItems(list(AMBIENT_MODES))
+        v_grid.addWidget(self.ambient_combo, 3, 1, 1, 2)
+
+        v_grid.addWidget(QLabel("Ambient Volume", visuals_group), 4, 0)
+        self.ambient_volume_slider = QSlider(Qt.Orientation.Horizontal, visuals_group)
+        self.ambient_volume_slider.setRange(0, 100)
+        self.ambient_volume_label = QLabel("35%", visuals_group)
+        self.ambient_volume_label.setMinimumWidth(38)
+        self.ambient_volume_slider.valueChanged.connect(
+            lambda val: self.ambient_volume_label.setText(f"{val}%")
+        )
+        v_grid.addWidget(self.ambient_volume_slider, 4, 1)
+        v_grid.addWidget(self.ambient_volume_label, 4, 2)
+
+        layout.addWidget(visuals_group)
+
+        # Card 4: Window & Focus Behavior (3-tier focus mode + pill toggle switches)
+        behavior_group = QGroupBox("BEHAVIOR & AUDIO", self)
+        b_layout = QVBoxLayout(behavior_group)
+        b_layout.setSpacing(8)
+
+        mode_row = QHBoxLayout()
+        mode_row.addWidget(QLabel("Focus Mode", behavior_group))
+        self.focus_mode_combo = QComboBox(behavior_group)
+        self.focus_mode_combo.addItem("Strict — Fullscreen + Lockdown", "strict")
+        self.focus_mode_combo.addItem("Normal — Fullscreen + Out Watchdog", "normal")
+        self.focus_mode_combo.addItem("Lenient — Lightweight Floating Timer", "lenient")
+        mode_row.addWidget(self.focus_mode_combo, stretch=1)
+        b_layout.addLayout(mode_row)
+
+        self.pill_checkbox = ToggleSwitch("Show Floating Pill", behavior_group)
+        self.close_window_checkbox = ToggleSwitch(
             "Close target window when session ends", behavior_group
         )
-        behavior_layout.addWidget(self.pill_checkbox)
-        behavior_layout.addWidget(self.strict_focus_checkbox)
-        behavior_layout.addWidget(self.close_window_checkbox)
+        self.mute_checkbox = ToggleSwitch("Mute Chime Sounds", behavior_group)
+
+        b_layout.addWidget(self.pill_checkbox)
+        b_layout.addWidget(self.close_window_checkbox)
+        b_layout.addWidget(self.mute_checkbox)
         layout.addWidget(behavior_group)
 
-        # Group 3: Audio
-        audio_group = QGroupBox("AUDIO", self)
-        audio_layout = QVBoxLayout(audio_group)
-        self.mute_checkbox = QCheckBox("Mute Sounds", audio_group)
-        audio_layout.addWidget(self.mute_checkbox)
-        layout.addWidget(audio_group)
-
-        # Buttons
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
         self.cancel_btn = QPushButton("Cancel", self)
@@ -133,45 +250,73 @@ class SettingsDialog(QDialog):
         btn_row.addWidget(self.save_btn)
         layout.addLayout(btn_row)
 
-    def _on_preset_changed(self, name: str) -> None:
-        if name in BUILTIN_PRESETS:
-            p = BUILTIN_PRESETS[name]
-            self.preset_summary_label.setText(
-                f"{p.focus_minutes}m focus / {p.short_break_minutes}m short / "
-                f"{p.long_break_minutes}m long ({p.cycles_before_long_break} cycles)"
-            )
-        else:
-            self.preset_summary_label.setText("Uses the custom durations configured below")
+    def _reset_hotkey(self) -> None:
+        self._set_hotkey_edit(default_start_hotkey())
+
+    def _set_hotkey_edit(self, hotkey_str: str) -> None:
+        qt_seq = hotkey_str.replace("Cmd+", "Meta+").replace("Option+", "Alt+")
+        self.hotkey_edit.setKeySequence(QKeySequence(qt_seq))
 
     def _load_from_config(self) -> None:
-        idx = self.preset_combo.findText(self._config.active_preset)
-        self.preset_combo.setCurrentIndex(max(0, idx))
-        self._on_preset_changed(self.preset_combo.currentText())
+        self._set_hotkey_edit(self._config.start_hotkey)
 
-        custom = self._config.custom_preset.clamped()
-        self.focus_spin.setValue(custom.focus_minutes)
-        self.short_break_spin.setValue(custom.short_break_minutes)
-        self.long_break_spin.setValue(custom.long_break_minutes)
-        self.cycles_spin.setValue(custom.cycles_before_long_break)
+        defaults = default_presets()
+        for idx, (name_edit, focus_spin, break_spin) in enumerate(self._preset_rows):
+            preset = (
+                self._config.presets[idx] if idx < len(self._config.presets) else defaults[idx]
+            ).clamped()
+            name_edit.setText(preset.name)
+            focus_spin.setValue(preset.focus_minutes)
+            break_spin.setValue(preset.short_break_minutes)
 
+        theme_idx = max(0, self.pill_theme_combo.findText(self._config.pill_theme))
+        self.pill_theme_combo.setCurrentIndex(theme_idx)
+        self.opacity_slider.setValue(self._config.pill_resting_opacity)
+
+        amb_idx = max(0, self.ambient_combo.findText(self._config.ambient_mode))
+        self.ambient_combo.setCurrentIndex(amb_idx)
+        self.ambient_volume_slider.setValue(self._config.ambient_volume)
+
+        mode = self._config.effective_focus_mode()
+        mode_idx = max(0, self.focus_mode_combo.findData(mode))
+        self.focus_mode_combo.setCurrentIndex(mode_idx)
         self.pill_checkbox.setChecked(self._config.show_floating_pill)
-        self.strict_focus_checkbox.setChecked(self._config.strict_window_focus)
         self.close_window_checkbox.setChecked(self._config.close_window_on_end)
         self.mute_checkbox.setChecked(self._config.mute_sounds)
 
     def to_config(self) -> AppConfig:
         """Return an updated AppConfig reflecting current dialog inputs."""
         updated = AppConfig.from_dict(self._config.to_dict())
-        updated.active_preset = self.preset_combo.currentText()
-        updated.custom_preset = PresetConfig(
-            name="Custom",
-            focus_minutes=self.focus_spin.value(),
-            short_break_minutes=self.short_break_spin.value(),
-            long_break_minutes=self.long_break_spin.value(),
-            cycles_before_long_break=self.cycles_spin.value(),
-        ).clamped()
+
+        seq_str = self.hotkey_edit.keySequence().toString(QKeySequence.SequenceFormat.PortableText)
+        updated.start_hotkey = format_hotkey_for_display(seq_str) if seq_str else self._config.start_hotkey
+
+        defaults = default_presets()
+        new_presets: list[PresetConfig] = []
+        for idx, (name_edit, focus_spin, break_spin) in enumerate(self._preset_rows):
+            orig = self._config.presets[idx] if idx < len(self._config.presets) else defaults[idx]
+            name = name_edit.text().strip()[:32] or orig.name
+            new_presets.append(
+                PresetConfig(
+                    name=name,
+                    focus_minutes=focus_spin.value(),
+                    short_break_minutes=break_spin.value(),
+                    long_break_minutes=max(orig.long_break_minutes, break_spin.value()),
+                    cycles_before_long_break=orig.cycles_before_long_break,
+                ).clamped()
+            )
+        updated.presets = new_presets
+        if 0 <= updated.active_preset_index < len(new_presets):
+            updated.active_preset = new_presets[updated.active_preset_index].name
+
+        updated.pill_theme = self.pill_theme_combo.currentText()
+        updated.pill_resting_opacity = self.opacity_slider.value()
+        updated.ambient_mode = self.ambient_combo.currentText()
+        updated.ambient_volume = self.ambient_volume_slider.value()
+
         updated.show_floating_pill = self.pill_checkbox.isChecked()
-        updated.strict_window_focus = self.strict_focus_checkbox.isChecked()
+        chosen_mode = str(self.focus_mode_combo.currentData() or "normal")
+        updated.set_focus_mode(chosen_mode)
         updated.close_window_on_end = self.close_window_checkbox.isChecked()
         updated.mute_sounds = self.mute_checkbox.isChecked()
         return updated

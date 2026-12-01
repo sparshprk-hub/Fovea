@@ -8,21 +8,27 @@ import uuid
 
 import pytest
 from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QIcon, QImage, QMouseEvent
+from PySide6.QtGui import QIcon, QImage, QKeySequence, QMouseEvent
 from PySide6.QtWidgets import QApplication, QDialog, QSystemTrayIcon
 
-from config import AppConfig
+from audio_engine import AmbientSoundEngine
+from config import AMBIENT_MODES, PILL_THEMES, AppConfig
 from main import (
     FocusTimerController,
+    _GlobalHotkeyFilter,
     _paint_tray_pixmap,
     build_tray_icon,
     notify_existing_instance,
+    parse_hotkey_win32,
 )
 from shortcut_manager import ICO_SIZES, export_ico_from_renderer
+from stats_manager import ReceiptData
+from stats_store import StatsStore
 from timer_engine import TimerState
 from ui_break import WELLNESS_PROMPTS, BreakOverlay
 from ui_pill import HOVER_OPACITY, RESTING_OPACITY, FloatingPill
 from ui_settings import CustomTimerDialog, SettingsDialog, parse_custom_minutes
+from ui_stats import StatsWindow, render_study_receipt
 from ui_theme import ACCENT_AMBER, ACCENT_FOCUS
 from window_manager import MockWin32Adapter, Rect, WindowInfo, WindowManager, apply_macos_fullscreen_overlay_behavior
 
@@ -137,19 +143,43 @@ def test_settings_dialog_and_tray_icon_rendering(qapp: QApplication) -> None:
     cfg = AppConfig()
     dlg = SettingsDialog(cfg)
     assert dlg.windowTitle() == "Fovea Settings"
-    dlg.preset_combo.setCurrentText("Deep Work")
-    dlg.focus_spin.setValue(45)
-    dlg.strict_focus_checkbox.setChecked(True)
+    dlg.hotkey_edit.setKeySequence(QKeySequence("Ctrl+Shift+P"))
+    dlg._preset_rows[0][0].setText("Quick")
+    dlg._preset_rows[0][1].setValue(35)
+    dlg._preset_rows[0][2].setValue(7)
+    dlg.pill_theme_combo.setCurrentText("Amber")
+    dlg.opacity_slider.setValue(48)
+    dlg.ambient_combo.setCurrentText("Soft Rain")
+    dlg.ambient_volume_slider.setValue(55)
+    strict_idx = dlg.focus_mode_combo.findData("strict")
+    dlg.focus_mode_combo.setCurrentIndex(strict_idx)
     dlg.close_window_checkbox.setChecked(True)
     dlg.mute_checkbox.setChecked(True)
 
     updated = dlg.to_config()
-    assert updated.active_preset == "Deep Work"
-    assert updated.custom_preset.focus_minutes == 45
+    assert updated.presets[0].name == "Quick"
+    assert updated.presets[0].focus_minutes == 35
+    assert updated.presets[0].short_break_minutes == 7
+    assert updated.pill_theme == "Amber"
+    assert updated.pill_resting_opacity == 48
+    assert updated.ambient_mode == "Soft Rain"
+    assert updated.ambient_volume == 55
+    assert updated.focus_mode == "strict"
     assert updated.strict_window_focus is True
     assert updated.close_window_on_end is True
     assert updated.mute_sounds is True
     dlg.close()
+
+    # Pill theme & opacity updates
+    pill = FloatingPill()
+    for theme in PILL_THEMES:
+        pill.set_appearance(theme, 45)
+        assert pill.pill_theme == theme
+        assert pill.resting_opacity_value == pytest.approx(0.45)
+    pill.set_hotkey_label("Ctrl+Shift+P")
+    pill.set_hovered(True, animate=False)
+    assert "Press Ctrl+Shift+P" in pill.display_text()
+    pill.close()
 
     for state in TimerState:
         icon = build_tray_icon(state)
@@ -179,7 +209,14 @@ def test_tray_icon_is_set_before_show_in_controller(qapp: QApplication, tmp_path
         assert controller.tray.parent() is qapp
         assert not controller.tray.icon().isNull()
         assert controller.tray.isVisible() is True
-        assert controller.tray.toolTip() == "Fovea \u2014 Idle"
+        hk = controller.config.start_hotkey
+        assert controller.tray.toolTip() == f"Fovea \u2014 Idle ({hk})"
+        assert controller.action_primary.text() == f"Start Focus ({hk})"
+        assert [a.text() for a in controller.preset_actions] == [
+            "Sprint (25 / 5)",
+            "Deep Work (50 / 10)",
+            "Exam Prep (90 / 15)",
+        ]
         expected_autostart = "Start at Login" if sys.platform == "darwin" else "Start with Windows"
         assert controller.action_autostart.text() == expected_autostart
         assert controller.action_autostart.isCheckable() is True
@@ -374,5 +411,129 @@ def test_virtual_desktop_loophole_and_macos_missing_permission_fallback(
         controller.start_focus()
         assert controller.engine.state == TimerState.FOCUS
         assert controller.pill.isVisible() is True
+    finally:
+        _cleanup_controller(controller)
+
+
+def test_study_receipt_pixmap_stats_window_hotkeys_and_ambient_audio_fallback(
+    qapp: QApplication, tmp_path, monkeypatch
+) -> None:
+    # Study receipt QPixmap generation is high-DPI & non-empty
+    receipt = ReceiptData(
+        date_str="Dec 01, 2026",
+        total_focus_seconds=90 * 60,
+        completed_sessions=3,
+        out_seconds=120,
+        current_streak=5,
+        ratio_label="98% Focus",
+    )
+    pixmap = render_study_receipt(receipt)
+    assert not pixmap.isNull()
+    assert pixmap.width() > 600
+    assert pixmap.height() > 300
+
+    store = StatsStore(tmp_path / "stats.json")
+    store.record_completed_session(50 * 60)
+    win = StatsWindow(store)
+    copied = win.copy_study_receipt()
+    assert not copied.isNull()
+    assert "copied" in win.toast_label.text().lower()
+    win.close()
+
+    # Global hotkey parsing & macOS offscreen safe fallback
+    mods, vk = parse_hotkey_win32("Ctrl+Alt+F")
+    assert vk == ord("F")
+    assert mods != 0
+    monkeypatch.setattr(sys, "platform", "darwin")
+    hk_filter = _GlobalHotkeyFilter(lambda: None, lambda: None, "Cmd+Option+F")
+    hk_filter.register()
+    hk_filter.unregister()
+
+    # AmbientSoundEngine synthesis & safe headless fallback
+    engine = AmbientSoundEngine(mode="Brown Noise", volume=40)
+    for mode in AMBIENT_MODES:
+        buf = engine.get_pcm_buffer(mode)
+        if mode == "Off":
+            assert buf == b""
+        else:
+            assert len(buf) > 1000
+    engine.start()
+    assert engine.is_playing is True
+    engine.fade_out()
+    engine.stop_immediate()
+    assert engine.is_playing is False
+
+
+def test_three_tier_focus_modes_strict_normal_and_lenient(qapp: QApplication, tmp_path) -> None:
+    server_name = f"FoveaModes_{uuid.uuid4().hex}"
+    controller = FocusTimerController(qapp, tmp_path, server_name=server_name)
+    mon = Rect(0, 0, 1920, 1080)
+    win_a = WindowInfo(101, "Chrome", "Chrome_WidgetWin_1", 4001, Rect(100, 100, 1400, 900))
+    win_b = WindowInfo(102, "Slack", "Chrome_WidgetWin_1", 4002, Rect(200, 200, 1200, 800))
+    adapter = MockWin32Adapter(windows=[win_a, win_b], foreground_hwnd=101, monitor_rect=mon)
+    controller.window_manager = WindowManager(
+        adapter=adapter,
+        schedule_fn=lambda _ms, cb: cb(),
+    )
+    try:
+        # 1. Lenient Mode: skips F11 & minimize, never pauses on window/app/fullscreen change
+        controller.select_focus_mode("lenient")
+        controller.select_ambient_mode("Brown Noise")
+        controller.start_focus()
+        assert controller.engine.state == TimerState.FOCUS
+        assert adapter.f11_sent_count == 0
+        assert adapter.minimized_hwnds == []
+        assert controller.ambient.is_playing is True
+        assert controller.pill.isVisible() is True
+
+        # Switch foreground to another non-fullscreen window and mark target off-desktop
+        adapter.foreground_hwnd = 102
+        adapter.off_desktop_hwnds.add(101)
+        controller._on_poll_timeout()
+        controller.engine.tick(30)
+        assert controller.engine.state == TimerState.FOCUS
+        assert controller.engine.current_out_seconds == 0
+
+        # Completing session in lenient mode logs focus time & opens break curtain normally
+        controller.engine.tick(controller.engine.remaining_seconds)
+        assert controller.engine.state == TimerState.SHORT_BREAK
+        assert controller.break_overlay.isVisible() is True
+        assert controller.stats.get_today_summary().sessions == 1
+        assert controller.stats.get_today_summary().out_seconds == 0
+
+        # Reset for Strict & Normal checks
+        controller.stop_focus()
+        adapter.off_desktop_hwnds.clear()
+        adapter.f11_sent_count = 0
+        adapter.minimized_hwnds.clear()
+        adapter.foreground_hwnd = 101
+        win_a.rect = Rect(100, 100, 1400, 900)
+        win_b.is_minimized = False
+
+        # 2. Normal Mode: enters fullscreen, minimizes others, allows Alt+Tab, pauses on FS exit
+        controller.select_focus_mode("normal")
+        controller.start_focus()
+        assert adapter.f11_sent_count == 1
+        assert 102 in adapter.minimized_hwnds
+        adapter.foreground_hwnd = 102
+        controller._on_poll_timeout()
+        assert adapter.foreground_hwnd == 102  # Alt+Tab allowed in normal mode
+        win_a.rect = Rect(100, 100, 1400, 900)
+        controller._on_poll_timeout()
+        assert controller.engine.state == TimerState.PAUSED_OUT_OF_FULLSCREEN
+
+        # 3. Strict Mode: restores target to foreground on switch & pauses on FS exit
+        controller.stop_focus()
+        win_a.rect = Rect(100, 100, 1400, 900)
+        win_b.is_minimized = False
+        adapter.foreground_hwnd = 101
+        controller.select_focus_mode("strict")
+        controller.start_focus()
+        adapter.foreground_hwnd = 102
+        controller._on_poll_timeout()
+        assert adapter.foreground_hwnd == 101  # restored target window
+        win_a.rect = Rect(100, 100, 1400, 900)
+        controller._on_poll_timeout()
+        assert controller.engine.state == TimerState.PAUSED_OUT_OF_FULLSCREEN
     finally:
         _cleanup_controller(controller)

@@ -8,13 +8,15 @@ Cross-platform lightweight desktop focus timer (**Fovea**) for Windows 10/11 and
 - `window_manager.py`: Focus window tracking, fullscreen entry/exit with bounds comparison, strict focus enforcement, and polite close. All `pywin32` calls are strictly isolated inside `PyWin32Adapter`; all `AppKit`/`objc` calls are strictly isolated inside `apply_macos_fullscreen_overlay_behavior`; `MacOSAdapter` drives `osascript` / `System Events`.
 - `dnd_manager.py`: Windows Focus Assist (`WindowsDndBackend`) and macOS Shortcuts (`MacOSDndBackend`) toggle/restore, wrapped in `try/except` with fail-safe logging.
 - `sound_engine.py`: Pure-Python harmonic sine-wave chime synthesis (`winsound` on `win32`, `afplay` on `darwin`), respecting mute state.
+- `audio_engine.py`: Pure-Python procedural ambient noise synthesis (`Brown Noise`, `White Noise`, `Soft Rain`) + fade-managed `QtMultimedia` playback with safe headless fallback.
 - `shortcut_manager.py`: Multi-size `.ico` export (`assets/fovea.ico`), Windows `.lnk` shortcuts (`Fovea.lnk` via `WScript.Shell`), and macOS `LaunchAgents` (`com.fovea.app.plist`) auto-start.
-- `config.py`: Presets (`Pomodoro`, `Deep Work`, `Custom`), frozen-safe user data/bundle path resolution (`%APPDATA%\Fovea` on Windows, `~/Library/Application Support/Fovea` on macOS), and atomic JSON persistence (`config.json`).
-- `stats_store.py`: Atomic JSON persistence (`stats.json`) for completed sessions, focus time, skipped breaks, and out-of-fullscreen seconds.
+- `config.py`: 3 editable quick-start presets (`Sprint`, `Deep Work`, `Exam Prep`), pill theme/opacity, ambient noise, customizable global hotkey, and frozen-safe atomic JSON persistence.
+- `stats_store.py` / `stats_manager.py`: Atomic JSON persistence (`stats.json`), 90-day heatmap aggregation, streak math, focus-to-out ratio, and Study Receipt summary data.
 - `ui_theme.py`: Dark obsidian palette tokens, typography helpers, and shared QSS stylesheet.
-- `ui_pill.py`: Frameless topmost floating capsule (`FloatingPill`) with resting/hover animations, final-2m amber cue, out-of-fullscreen indicator, and macOS Space/fullscreen auxiliary behavior.
-- `ui_break.py`: Full-screen break overlay (`BreakOverlay`) with rotating wellness prompts, `+5 min Break`, 60fps `Hold 3s to Skip` button, `Ready to Resume` transition, and macOS Space/fullscreen auxiliary behavior.
-- `ui_settings.py`: Dark-themed settings dialog (`SettingsDialog`) with duration validation.
+- `ui_pill.py`: Frameless topmost floating capsule (`FloatingPill`) with 4 selectable themes, configurable resting opacity (`15%–60%`), 1px border + soft shadow, `150ms` hover animation, and shortcut hint.
+- `ui_break.py`: Full-screen radial-vignette break overlay (`BreakOverlay`) with rotating wellness prompts, `+5 min Break`, 60fps amber `Hold 3s to Skip` button, tabular countdown numerals, and `Ready to Resume` transition.
+- `ui_settings.py`: Dark-themed settings & custom timer dialogs (`SettingsDialog`, `CustomTimerDialog`, `ToggleSwitch`).
+- `ui_stats.py`: Dark-mode `StatsWindow` with 90-day GitHub-style `HeatmapWidget` and high-DPI PNG `render_study_receipt` clipboard export.
 - `main.py`: Application bootstrap, `--debug` logging, `SetCurrentProcessExplicitAppUserModelID("Sparsh.Fovea.App")` (guarded), `QLocalServer`/`QLocalSocket` single-instance lock, `QSystemTrayIcon`, global hotkeys (guarded on `win32`), and event wiring.
 - `scripts/build_exe.py`: Builds `dist/Fovea/Fovea.exe` and `dist/Fovea-Windows.zip` with PyInstaller.
 - `.github/workflows/release.yml`: Tag-triggered (`v*`) CI workflow building and releasing `Fovea-Windows.zip` and `Fovea-macOS.dmg`.

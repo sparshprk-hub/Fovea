@@ -22,13 +22,16 @@ APP_MODULES = {
     "window_manager.py",
     "dnd_manager.py",
     "sound_engine.py",
+    "audio_engine.py",
     "shortcut_manager.py",
     "config.py",
     "stats_store.py",
+    "stats_manager.py",
     "ui_theme.py",
     "ui_pill.py",
     "ui_break.py",
     "ui_settings.py",
+    "ui_stats.py",
 }
 
 
