@@ -1,66 +1,97 @@
+<div align="center">
+
 # Fovea
 
-*Fovea — One window in razor-sharp focus, everything else out of sight.*
+**A 100% local-first, minimalist desktop focus timer built for deep work.**  
+No accounts. No subscriptions. No cloud tracking.
 
-A calm, distraction-free desktop focus timer for **Windows 10/11** and **macOS**. Click **Start Focus** from the system tray (or press `Ctrl+Alt+F` on Windows) to minimize distractions, bring your target app into fullscreen, silence notifications, and stay on track with a subtle floating capsule pill.
+[![Latest Release](https://img.shields.io/github/v/release/sparshprk-hub/Fovea?style=flat-square&color=6366f1)](https://github.com/sparshprk-hub/Fovea/releases/latest)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20(beta)-1f2937?style=flat-square)](https://github.com/sparshprk-hub/Fovea/releases)
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
+
+[**Download Latest Release**](https://github.com/sparshprk-hub/Fovea/releases/latest) · [**Report a Bug**](https://github.com/sparshprk-hub/Fovea/issues) · [**Request a Feature**](https://github.com/sparshprk-hub/Fovea/issues)
+
+<br />
+
+<img src="assets/screenshots/break-curtain.png" alt="Fovea Enforced Break Curtain" width="85%" />
+
+</div>
+
+---
+
+## Why Fovea?
+
+Most focus timers live in a browser tab you immediately ignore, lock basic features behind a subscription, or let you `Alt+Tab` into distractions without caring.
+
+**Fovea** sits quietly in your system tray until you hit `Ctrl+Alt+F`—then locks in your active window, silences distractions, tracks genuine focus time locally, and makes sure you actually take your breaks.
+
+---
 
 ## Key Features
-- **Global Quick-Start Hotkey:** Launch or pause focus from anywhere (`Ctrl+Alt+F` on Windows, `Cmd+Option+F` on macOS — customizable in Settings and surfaced in the tray menu and pill).
-- **Minimal Floating Pill:** Translucent capsule with 4 themes (**Obsidian**, **Frosted Glass**, **Amber**, **Minimal Text-Only**), adjustable resting opacity (`15%–60%`), soft shadow, and `150ms` hover reveal.
-- **Fullscreen & Virtual Desktop Watchdog:** Auto-pauses if you exit fullscreen or switch virtual desktops, counting away time (`Paused • Out 1m`) until you return.
-- **Calm Break Curtain:** Radial-vignette overlay with tabular numerals, rotating wellness prompts, `+5 min Break` extension, tactile amber `Hold 3s to Skip`, and `Ready to Resume` gating.
-- **3 Editable Quick-Start Presets:** `Sprint (25 / 5)`, `Deep Work (50 / 10)`, and `Exam Prep (90 / 15)` (editable in Settings) plus an ad-hoc **Custom Timer...**.
-- **Built-In Ambient Soundscapes:** Procedural in-memory **Brown Noise**, **White Noise**, and **Soft Rain** loops with smooth fades and zero external audio bloat.
-- **Stats Window & Study Receipt:** 90-day GitHub-style contribution heatmap, streak & focus-to-out ratio cards, and one-click **Copy Study Receipt** PNG card to clipboard.
-- **Emergency Escape:** Press `Ctrl+Alt+Shift+Esc` anytime on Windows to dismiss the break overlay, exit fullscreen, restore DND, and reset to idle.
+
+- **3-Tier Focus Modes**
+  - **Strict:** Auto-fullscreens your active window, minimizes clutter, enables Do Not Disturb, and monitors exits—even switching Windows virtual desktops (via `IVirtualDesktopManager`) pauses the timer and logs `"Out"` time.
+  - **Normal:** Auto-fullscreens your workspace and pauses when you leave.
+  - **Lenient:** Pure minimalist floating timer with zero fullscreen enforcement.
+- **Minimalist Floating Pill:** Translucent, draggable pill that stays out of your way and reveals controls only on hover.
+- **Enforced Break Curtain:** Full-screen translucent overlay with rotating break prompts, a **+5 min Break** option, and a **Hold 3s to Skip** friction gate—plus a *Ready to Resume* wait state so it never ambushes you back into work.
+- **Procedural Ambient Audio:** Built-in **brown noise**, **white noise**, and **soft rain** generated mathematically in memory (zero bloated audio files). Auto-starts when you lock in and gently fades out during breaks.
+- **90-Day GitHub-Style Heatmap:** Visualizes daily focus minutes, active streaks, and your focus-to-out ratio from a local JSON store.
+- **One-Click Study Receipts:** Exports a dark-mode session summary PNG directly to your clipboard so you can share daily focus logs in group chats with zero backend servers.
+- **Global Hotkey (`Ctrl+Alt+F`):** Start or pause a session from anywhere without touching the system tray.
 
 ---
 
-## Download & Run (Windows)
-1. Download `Fovea-Windows.zip` from the latest GitHub Release and extract it.
-2. Open the extracted `Fovea` folder and run **`Fovea.exe`**.
-3. If Windows Defender SmartScreen appears on first launch, click **More info → Run anyway**.
+## Screenshots
 
-*(Settings, stats, and logs are saved in `%APPDATA%\Fovea`.)*
+| Active Floating Pill | Focus Analytics & 90-Day Heatmap |
+| :---: | :---: |
+| ![Active Floating Pill](assets/screenshots/pill-active.png) | ![Focus Analytics Heatmap](assets/screenshots/stats-heatmap.png) |
+
+<!-- Optional: uncomment below if you add assets/screenshots/study-receipt.png
+<p align="center">
+  <img src="assets/screenshots/study-receipt.png" alt="Fovea Study Receipt" width="55%" />
+</p>
+-->
 
 ---
 
-## Download & Run (macOS)
-1. Download `Fovea-macOS.dmg` from the latest GitHub Release and open it.
-2. Drag **`Fovea.app`** into the **Applications** shortcut inside the installer window.
-3. If macOS Gatekeeper blocks the unsigned app on first launch, run:
-   ```bash
-   xattr -cr /Applications/Fovea.app
-   ```
-4. When prompted on your first focus session, grant Accessibility permission in **System Settings → Privacy & Security → Accessibility** so Fovea can manage window focus and fullscreen state (the timer still runs gracefully if skipped).
+## Download & Install
 
-*(Settings, stats, and logs are saved in `~/Library/Application Support/Fovea`.)*
+### Windows
+1. Go to [**Releases**](https://github.com/sparshprk-hub/Fovea/releases/latest) and download **`Fovea-Windows.zip`**.
+2. Extract the zip folder anywhere on your PC.
+3. Run **`Fovea.exe`** (it lives in your system tray—press `Ctrl+Alt+F` anytime to start).
+
+> [!NOTE]
+> **Windows SmartScreen Popup:** Because Fovea is an independent open-source release without a paid code-signing certificate, Windows Defender may show *"Windows protected your PC"* on first launch. Click **More info → Run anyway** to start the app, or audit and run it from source below.
+
+### macOS *(Final Testing)*
+1. Download **`Fovea-macOS.dmg`** from [**Releases**](https://github.com/sparshprk-hub/Fovea/releases) once available and drag **Fovea** to Applications.
+2. On first launch, right-click the app → **Open** (or allow it in *System Settings → Privacy & Security*).
+
+---
+
+## Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Ctrl + Alt + F` *(customizable)* | Global Start / Pause focus session |
+| `Ctrl + Alt + Shift + Esc` | Emergency Escape (dismisses break curtain immediately) |
 
 ---
 
 ## Run from Source
+
 ```bash
+git clone [https://github.com/sparshprk-hub/Fovea.git](https://github.com/sparshprk-hub/Fovea.git)
+cd Fovea
+
 python -m venv .venv
-# Windows:
-.venv\Scripts\python.exe -m pip install -r requirements.txt
-.venv\Scripts\python.exe main.py
+# Windows
+.venv\Scripts\activate
+# macOS / Linux
+source .venv/bin/activate
 
-# macOS:
-.venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python main.py
-```
-
-### Windows Shortcuts & Local `.exe` Build
-```powershell
-# Install Desktop and Start Menu shortcuts (Fovea.lnk via pythonw.exe)
-.venv\Scripts\python.exe scripts/install_shortcuts.py
-
-# Build standalone dist\Fovea\Fovea.exe and dist\Fovea-Windows.zip
-.venv\Scripts\python.exe scripts/build_exe.py
-```
-
-### Verification Harness
-Run all 3 automated gates (static checks, offscreen unit + widget tests, and headless E2E simulation):
-```bash
-python scripts/verify.py
-```
+pip install -r requirements.txt
+python main.py
