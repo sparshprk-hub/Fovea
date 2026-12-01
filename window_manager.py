@@ -518,11 +518,21 @@ def apply_macos_fullscreen_overlay_behavior(widget) -> bool:
     if sys.platform != "darwin":
         return False
     try:
+        from PySide6.QtGui import QGuiApplication
+
+        if QGuiApplication.platformName() != "cocoa":
+            return False
+
+        view_ptr = int(widget.winId())
+        if view_ptr == 0:
+            return False
+
         import AppKit
         import objc
 
-        view_ptr = int(widget.winId())
         ns_view = objc.objc_object(c_void_p=view_ptr)
+        if ns_view is None:
+            return False
         ns_window = ns_view.window()
         if ns_window is None:
             return False

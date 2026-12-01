@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import struct
+import sys
 import uuid
 
 import pytest
@@ -22,6 +23,7 @@ from ui_break import WELLNESS_PROMPTS, BreakOverlay
 from ui_pill import HOVER_OPACITY, RESTING_OPACITY, FloatingPill
 from ui_settings import SettingsDialog
 from ui_theme import ACCENT_AMBER, ACCENT_FOCUS
+from window_manager import apply_macos_fullscreen_overlay_behavior
 
 
 @pytest.fixture(scope="module")
@@ -215,3 +217,12 @@ def test_multi_size_ico_export_and_load(qapp: QApplication, tmp_path) -> None:
     loaded = QIcon(str(ico_path))
     assert not loaded.isNull()
     assert not loaded.pixmap(256, 256).isNull()
+
+
+def test_macos_overlay_behavior_skips_offscreen_without_winid(qapp: QApplication, monkeypatch) -> None:
+    class _GuardWidget:
+        def winId(self):
+            raise AssertionError("winId() must not be called when platformName != 'cocoa'")
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert apply_macos_fullscreen_overlay_behavior(_GuardWidget()) is False

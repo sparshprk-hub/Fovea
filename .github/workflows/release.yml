@@ -27,6 +27,7 @@ jobs:
         run: python scripts/verify.py
 
       - name: Build Windows bundle
+        shell: pwsh
         run: |
           pyinstaller --noconfirm --clean --noconsole --onedir --name Fovea `
             --icon assets/fovea.ico `
@@ -57,7 +58,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller
+          pip install -r requirements.txt pyinstaller pillow
 
       - name: Run verification harness
         run: python scripts/verify.py
@@ -65,6 +66,8 @@ jobs:
       - name: Build macOS app bundle
         run: |
           pyinstaller --noconfirm --clean --windowed --onedir --name Fovea \
+            --icon assets/fovea.ico \
+            --osx-bundle-identifier com.fovea.app \
             --add-data "assets/fovea.ico:assets" \
             --hidden-import PySide6.QtNetwork \
             --hidden-import AppKit \
