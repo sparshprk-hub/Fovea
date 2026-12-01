@@ -1,0 +1,93 @@
+name: Release Fovea
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Run verification harness
+        run: python scripts/verify.py
+
+      - name: Build Windows bundle
+        run: |
+          pyinstaller --noconfirm --clean --noconsole --onedir --name Fovea `
+            --icon assets/fovea.ico `
+            --add-data "assets/fovea.ico;assets" `
+            --hidden-import PySide6.QtNetwork `
+            --hidden-import win32gui `
+            --hidden-import win32api `
+            --hidden-import win32con `
+            --hidden-import win32process `
+            --hidden-import win32timezone `
+            main.py
+          Compress-Archive -Path dist/Fovea -DestinationPath dist/Fovea-Windows.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Fovea-Windows
+          path: dist/Fovea-Windows.zip
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Run verification harness
+        run: python scripts/verify.py
+
+      - name: Build macOS app bundle
+        run: |
+          pyinstaller --noconfirm --clean --windowed --onedir --name Fovea \
+            --add-data "assets/fovea.ico:assets" \
+            --hidden-import PySide6.QtNetwork \
+            --hidden-import AppKit \
+            --hidden-import objc \
+            main.py
+          ditto -c -k --sequesterRsrc --keepParent dist/Fovea.app dist/Fovea-macOS.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Fovea-macOS
+          path: dist/Fovea-macOS.zip
+
+  publish-release:
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/Fovea-Windows/Fovea-Windows.zip
+            artifacts/Fovea-macOS/Fovea-macOS.zip

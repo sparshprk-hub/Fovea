@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+dist/
+build/
+*.spec
+config.json
+stats.json
+focus_timer.log
+.pytest_cache/
+.DS_Store
