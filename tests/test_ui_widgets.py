@@ -179,7 +179,8 @@ def test_tray_icon_is_set_before_show_in_controller(qapp: QApplication, tmp_path
         assert not controller.tray.icon().isNull()
         assert controller.tray.isVisible() is True
         assert controller.tray.toolTip() == "Fovea \u2014 Idle"
-        assert controller.action_autostart.text() == "Start with Windows"
+        expected_autostart = "Start at Login" if sys.platform == "darwin" else "Start with Windows"
+        assert controller.action_autostart.text() == expected_autostart
         assert controller.action_autostart.isCheckable() is True
         controller._on_event_loop_ready()
 
