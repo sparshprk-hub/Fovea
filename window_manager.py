@@ -113,9 +113,20 @@ class Win32Adapter(ABC):
     def set_window_topmost(self, hwnd: int) -> bool:
         """Re-assert HWND_TOPMOST z-order on a window (e.g., floating pill)."""
 
+    def is_window_on_current_desktop(self, hwnd: int) -> bool:
+        """Return True if hwnd is on the currently active virtual desktop."""
+        return True
+
 
 class PyWin32Adapter(Win32Adapter):
     """Production Windows implementation isolating all pywin32 imports inside this class."""
+
+    _CLSID_VDM = "{AA509086-5CA9-4C25-8F95-589D3C07B48A}"
+    _IID_VDM = "{A5CD92FF-29BE-454C-8D04-D82879FB3F1B}"
+
+    def __init__(self) -> None:
+        self._vdm_ptr = None
+        self._vdm_init_failed = False
 
     def get_current_pid(self) -> int:
         return os.getpid()
@@ -320,6 +331,71 @@ class PyWin32Adapter(Win32Adapter):
         except Exception as exc:
             logger.debug("set_window_topmost(%s) failed: %s", hwnd, exc)
             return False
+
+    def _get_virtual_desktop_manager(self):
+        if self._vdm_ptr is not None:
+            return self._vdm_ptr
+        if self._vdm_init_failed or sys.platform != "win32":
+            return None
+        try:
+            import ctypes
+            import ctypes.wintypes as wt
+
+            class _GUID(ctypes.Structure):
+                _fields_ = [
+                    ("Data1", wt.DWORD),
+                    ("Data2", wt.WORD),
+                    ("Data3", wt.WORD),
+                    ("Data4", ctypes.c_ubyte * 8),
+                ]
+
+            ole32 = ctypes.windll.ole32
+            try:
+                ole32.CoInitialize(None)
+            except Exception:
+                pass
+            clsid, iid = _GUID(), _GUID()
+            ole32.CLSIDFromString(self._CLSID_VDM, ctypes.byref(clsid))
+            ole32.CLSIDFromString(self._IID_VDM, ctypes.byref(iid))
+            ptr = ctypes.c_void_p()
+            hr = ole32.CoCreateInstance(
+                ctypes.byref(clsid), None, 1, ctypes.byref(iid), ctypes.byref(ptr)
+            )
+            if hr == 0 and ptr.value:
+                self._vdm_ptr = ptr
+                return self._vdm_ptr
+            self._vdm_init_failed = True
+            return None
+        except Exception as exc:
+            self._vdm_init_failed = True
+            logger.debug("IVirtualDesktopManager unavailable (%s); degrading safely.", exc)
+            return None
+
+    def is_window_on_current_desktop(self, hwnd: int) -> bool:
+        if not hwnd:
+            return True
+        ptr = self._get_virtual_desktop_manager()
+        if ptr is None:
+            return True
+        try:
+            import ctypes
+            import ctypes.wintypes as wt
+
+            vtable = ctypes.cast(
+                ctypes.cast(ptr, ctypes.POINTER(ctypes.c_void_p))[0],
+                ctypes.POINTER(ctypes.c_void_p),
+            )
+            fn = ctypes.WINFUNCTYPE(
+                ctypes.c_long, ctypes.c_void_p, wt.HWND, ctypes.POINTER(wt.BOOL)
+            )(vtable[3])
+            on_current = wt.BOOL()
+            hr = fn(ptr, wt.HWND(int(hwnd)), ctypes.byref(on_current))
+            if hr != 0:
+                return True
+            return bool(on_current.value)
+        except Exception as exc:
+            logger.debug("IsWindowOnCurrentVirtualDesktop(%s) failed: %s", hwnd, exc)
+            return True
 
 
 class MacOSAdapter(Win32Adapter):
@@ -547,6 +623,63 @@ def apply_macos_fullscreen_overlay_behavior(widget) -> bool:
         return False
 
 
+def ensure_macos_accessibility(prompt: bool = True) -> bool:
+    """Check macOS Accessibility permission and optionally open the native system prompt."""
+    if sys.platform != "darwin":
+        return True
+    try:
+        from PySide6.QtGui import QGuiApplication
+
+        if QGuiApplication.platformName() != "cocoa":
+            return True
+
+        import ctypes
+
+        app_services = ctypes.CDLL(
+            "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
+        )
+        core_foundation = ctypes.CDLL(
+            "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+        )
+
+        if not prompt:
+            app_services.AXIsProcessTrusted.restype = ctypes.c_bool
+            return bool(app_services.AXIsProcessTrusted())
+
+        # Build CFDictionary { kAXTrustedCheckOptionPrompt: kCFBooleanTrue }
+        cf_key = ctypes.c_void_p.in_dll(app_services, "kAXTrustedCheckOptionPrompt")
+        cf_true = ctypes.c_void_p.in_dll(core_foundation, "kCFBooleanTrue")
+        key_cb = ctypes.c_void_p.in_dll(core_foundation, "kCFTypeDictionaryKeyCallBacks")
+        val_cb = ctypes.c_void_p.in_dll(core_foundation, "kCFTypeDictionaryValueCallBacks")
+
+        core_foundation.CFDictionaryCreate.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.c_long,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+        ]
+        core_foundation.CFDictionaryCreate.restype = ctypes.c_void_p
+        core_foundation.CFRelease.argtypes = [ctypes.c_void_p]
+
+        keys = (ctypes.c_void_p * 1)(cf_key)
+        vals = (ctypes.c_void_p * 1)(cf_true)
+        opts = core_foundation.CFDictionaryCreate(
+            None, keys, vals, 1, ctypes.byref(key_cb), ctypes.byref(val_cb)
+        )
+        try:
+            app_services.AXIsProcessTrustedWithOptions.argtypes = [ctypes.c_void_p]
+            app_services.AXIsProcessTrustedWithOptions.restype = ctypes.c_bool
+            return bool(app_services.AXIsProcessTrustedWithOptions(opts))
+        finally:
+            if opts:
+                core_foundation.CFRelease(opts)
+    except Exception as exc:
+        logger.debug("macOS Accessibility check skipped (%s); continuing.", exc)
+        return True
+
+
 def default_window_adapter() -> Win32Adapter:
     """Return the appropriate platform WindowAdapter."""
     if sys.platform == "win32":
@@ -580,6 +713,7 @@ class MockWin32Adapter(Win32Adapter):
         self.minimized_hwnds: list[int] = []
         self.wm_close_hwnds: list[int] = []
         self.topmost_hwnds: list[int] = []
+        self.off_desktop_hwnds: set[int] = set()
 
     def add_window(self, info: WindowInfo) -> None:
         self._windows[info.hwnd] = info
@@ -659,6 +793,9 @@ class MockWin32Adapter(Win32Adapter):
         self.topmost_hwnds.append(hwnd)
         return True
 
+    def is_window_on_current_desktop(self, hwnd: int) -> bool:
+        return hwnd not in self.off_desktop_hwnds
+
 
 class WindowManager:
     """Manages active target tracking, focus fullscreen mode, and fullscreen exit detection."""
@@ -677,7 +814,18 @@ class WindowManager:
         self.last_active_title: str = ""
         self.target_hwnd: int | None = None
         self.target_entered_fullscreen: bool = False
+        self._paused_off_desktop: bool = False
         self._focus_session_seq: int = 0
+
+    def is_window_on_current_desktop(self, hwnd: int) -> bool:
+        """Fail-safe virtual desktop check for any hwnd."""
+        if not hwnd:
+            return True
+        try:
+            return bool(self.adapter.is_window_on_current_desktop(hwnd))
+        except Exception as exc:
+            logger.debug("is_window_on_current_desktop(%s) failed: %s", hwnd, exc)
+            return True
 
     def _is_eligible_window(self, win: WindowInfo | None) -> bool:
         if win is None or not win.is_visible or win.is_minimized:
@@ -709,6 +857,13 @@ class WindowManager:
 
     def enter_focus_mode(self) -> int | None:
         """Bring target window forward, minimize others, and enter F11 fullscreen if needed."""
+        try:
+            return self._enter_focus_mode_impl()
+        except Exception as exc:
+            logger.warning("enter_focus_mode failed (%s); continuing timer.", exc)
+            return None
+
+    def _enter_focus_mode_impl(self) -> int | None:
         self.track_active_window()
         target = self.last_active_hwnd
         if target is None or not self.adapter.is_window_valid(target):
@@ -722,6 +877,7 @@ class WindowManager:
 
         self.target_hwnd = target
         self.target_entered_fullscreen = False
+        self._paused_off_desktop = False
         self._focus_session_seq += 1
         seq = self._focus_session_seq
 
@@ -793,6 +949,21 @@ class WindowManager:
         if target is None or not self.adapter.is_window_valid(target):
             return
 
+        # 0. Virtual desktop check: switching away to another virtual desktop pauses focus
+        on_current_desktop = self.is_window_on_current_desktop(target)
+        if is_focus_active and not is_paused_out and not on_current_desktop:
+            self._paused_off_desktop = True
+            logger.info(
+                "Target hwnd=%s is off the current virtual desktop; pausing focus.",
+                target,
+            )
+            if on_manual_exit:
+                on_manual_exit()
+            return
+
+        if is_paused_out and not on_current_desktop:
+            return
+
         # 1. Strict Window Focus enforcement (only while actively focusing, not paused)
         if strict_focus and is_focus_active and not is_paused_out:
             fg = self.adapter.get_foreground_window()
@@ -806,6 +977,14 @@ class WindowManager:
                 self.adapter.set_foreground_window(target)
                 if self.on_reassert_pill_topmost:
                     self.on_reassert_pill_topmost()
+
+        # If paused due to virtual desktop switch with a non-fullscreen app, resume on return
+        if is_paused_out and on_current_desktop and self._paused_off_desktop and not self.target_entered_fullscreen:
+            self._paused_off_desktop = False
+            logger.info("Target hwnd=%s returned to current virtual desktop; resuming focus.", target)
+            if on_fullscreen_restored:
+                on_fullscreen_restored()
+            return
 
         # 2. Manual Fullscreen Exit detection (only if target successfully entered fullscreen)
         if not self.target_entered_fullscreen:
@@ -830,6 +1009,7 @@ class WindowManager:
             if on_manual_exit:
                 on_manual_exit()
         elif is_paused_out and is_currently_fullscreen:
+            self._paused_off_desktop = False
             logger.info("Fullscreen restored for hwnd=%s; resuming focus.", target)
             if on_fullscreen_restored:
                 on_fullscreen_restored()

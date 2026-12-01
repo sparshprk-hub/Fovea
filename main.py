@@ -34,7 +34,7 @@ from stats_store import StatsStore
 from timer_engine import TimerEngine, TimerState
 from ui_break import BreakOverlay
 from ui_pill import FloatingPill
-from ui_settings import SettingsDialog
+from ui_settings import CustomTimerDialog, SettingsDialog, parse_custom_minutes
 from ui_theme import (
     ACCENT_AMBER,
     ACCENT_BREAK,
@@ -42,7 +42,7 @@ from ui_theme import (
     TEXT_MUTED,
     shared_qss,
 )
-from window_manager import WindowManager
+from window_manager import WindowManager, ensure_macos_accessibility
 
 logger = logging.getLogger("focus_timer")
 
@@ -274,6 +274,7 @@ class FocusTimerController:
             schedule_fn=QTimer.singleShot,
             on_reassert_pill_topmost=self._reassert_pill_topmost,
         )
+        self._ensure_accessibility_fn = ensure_macos_accessibility
         self.engine = TimerEngine(self.config.active_preset_config())
 
         self._wire_engine()
@@ -307,6 +308,8 @@ class FocusTimerController:
     def _wire_ui(self) -> None:
         self.pill.pause_resume_clicked.connect(self._on_pill_pause_resume)
         self.pill.stop_clicked.connect(self.stop_focus)
+        self.pill.clicked.connect(self._on_pill_clicked)
+        self.pill.context_menu_requested.connect(self._show_quick_menu)
         self.pill.position_changed.connect(self._on_pill_moved)
 
         self.break_overlay.extend_requested.connect(lambda: self.engine.extend_break(5))
@@ -341,6 +344,10 @@ class FocusTimerController:
         self.action_primary = QAction("Start Focus", self.tray_menu)
         self.action_primary.triggered.connect(self._on_tray_primary)
         self.tray_menu.addAction(self.action_primary)
+
+        self.action_custom_timer = QAction("Custom Timer...", self.tray_menu)
+        self.action_custom_timer.triggered.connect(self.open_custom_timer)
+        self.tray_menu.addAction(self.action_custom_timer)
 
         self.action_stop = QAction("Stop Focus", self.tray_menu)
         self.action_stop.triggered.connect(self.stop_focus)
@@ -485,12 +492,70 @@ class FocusTimerController:
                 on_fullscreen_restored=self.engine.on_fullscreen_restored,
             )
 
+        if (
+            self.engine.state in (TimerState.SHORT_BREAK, TimerState.LONG_BREAK, TimerState.BREAK_READY)
+            and self.break_overlay.isVisible()
+        ):
+            break_hwnd = int(self.break_overlay.winId())
+            if not self.window_manager.is_window_on_current_desktop(break_hwnd):
+                logger.info("Break curtain off current virtual desktop; snapping to active desktop.")
+                self.break_overlay.snap_to_current_desktop()
+
+    def _check_macos_accessibility_before_focus(self) -> None:
+        if sys.platform != "darwin":
+            return
+        try:
+            trusted = self._ensure_accessibility_fn(True)
+        except Exception as exc:
+            logger.warning("macOS Accessibility check raised (%s); continuing timer.", exc)
+            trusted = False
+        if not trusted:
+            logger.warning(
+                "macOS Accessibility not granted; starting focus timer without auto-fullscreen."
+            )
+            if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+                self.tray.showMessage(
+                    "Fovea",
+                    "Timer started \u2014 enable Fovea in Accessibility for auto-fullscreen.",
+                    QSystemTrayIcon.MessageIcon.Information,
+                    5000,
+                )
+
     def start_focus(self) -> None:
         self.break_overlay.hide_overlay()
-        self.window_manager.enter_focus_mode()
+        self._check_macos_accessibility_before_focus()
+        try:
+            self.window_manager.enter_focus_mode()
+        except Exception as exc:
+            logger.warning("enter_focus_mode failed (%s); continuing timer.", exc)
         self.dnd.enable_dnd()
         self.engine.start_focus(reset_cycle=True)
         self.sound.play_focus_start()
+
+    def start_custom_focus(self, minutes: object) -> bool:
+        """Validate/clamp minutes (1..180), reset prior state, and start a Custom focus block."""
+        parsed = parse_custom_minutes(minutes)
+        if parsed is None:
+            logger.warning("Ignored invalid custom timer input: %r", minutes)
+            return False
+
+        self.break_overlay.hide_overlay()
+        if self.engine.state != TimerState.IDLE:
+            self.engine.stop()
+            try:
+                self.window_manager.exit_focus_mode(close_target_on_end=False)
+            except Exception as exc:
+                logger.warning("exit_focus_mode during custom reset failed: %s", exc)
+            self.dnd.restore_dnd()
+
+        self.config.custom_preset.focus_minutes = parsed
+        self.config.active_preset = "Custom"
+        self.config_mgr.save(self.config)
+        self.engine.set_preset(self.config.active_preset_config())
+        self._sync_tray_toggles()
+        self.start_focus()
+        self._refresh_all_views()
+        return True
 
     def pause_focus(self) -> None:
         self.engine.pause()
@@ -504,7 +569,11 @@ class FocusTimerController:
 
     def resume_from_break(self) -> None:
         self.break_overlay.hide_overlay()
-        self.window_manager.enter_focus_mode()
+        self._check_macos_accessibility_before_focus()
+        try:
+            self.window_manager.enter_focus_mode()
+        except Exception as exc:
+            logger.warning("enter_focus_mode failed (%s); continuing timer.", exc)
         self.dnd.enable_dnd()
         self.engine.confirm_ready_to_resume()
         self.sound.play_focus_start()
@@ -533,15 +602,24 @@ class FocusTimerController:
         elif st == TimerState.BREAK_READY:
             self.resume_from_break()
 
+    def _show_quick_menu(self) -> None:
+        self.tray_menu.popup(QCursor.pos())
+        self.tray_menu.activateWindow()
+
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if sys.platform == "darwin":
+            return
         if reason in (
             QSystemTrayIcon.ActivationReason.Trigger,
             QSystemTrayIcon.ActivationReason.Context,
         ):
-            self.tray_menu.popup(QCursor.pos())
-            self.tray_menu.activateWindow()
+            self._show_quick_menu()
         elif reason == QSystemTrayIcon.ActivationReason.DoubleClick:
             self._on_tray_primary()
+
+    def _on_pill_clicked(self) -> None:
+        if self.engine.state == TimerState.IDLE:
+            self._show_quick_menu()
 
     def _on_pill_pause_resume(self) -> None:
         st = self.engine.state
@@ -623,16 +701,29 @@ class FocusTimerController:
             self.action_autostart.setChecked(is_startup_enabled())
             self.action_autostart.blockSignals(False)
 
+    def open_custom_timer(self) -> None:
+        try:
+            self.app.setQuitOnLastWindowClosed(False)
+            dlg = CustomTimerDialog(self.config.custom_preset.focus_minutes)
+            if dlg.exec() and dlg.selected_minutes is not None:
+                self.start_custom_focus(dlg.selected_minutes)
+        except Exception as exc:
+            logger.exception("Custom timer dialog failed: %s", exc)
+
     def open_settings(self) -> None:
-        dlg = SettingsDialog(self.config)
-        if dlg.exec():
-            self.config = dlg.to_config()
-            self.config_mgr.save(self.config)
-            self.sound.set_muted(self.config.mute_sounds)
-            self.engine.set_preset(self.config.active_preset_config())
-            self._sync_tray_toggles()
-            self._sync_pill_visibility()
-            self._refresh_all_views()
+        try:
+            self.app.setQuitOnLastWindowClosed(False)
+            dlg = SettingsDialog(self.config)
+            if dlg.exec():
+                self.config = dlg.to_config()
+                self.config_mgr.save(self.config)
+                self.sound.set_muted(self.config.mute_sounds)
+                self.engine.set_preset(self.config.active_preset_config())
+                self._sync_tray_toggles()
+                self._sync_pill_visibility()
+                self._refresh_all_views()
+        except Exception as exc:
+            logger.exception("Settings dialog failed: %s", exc)
 
     def _sync_tray_toggles(self) -> None:
         self.action_pill.blockSignals(True)

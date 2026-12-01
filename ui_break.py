@@ -345,6 +345,17 @@ class BreakOverlay(QWidget):
         self.skip_btn.cancel_hold(immediate=True)
         self.hide()
 
+    def snap_to_current_desktop(self) -> None:
+        """Hide, re-show, and activate the curtain so Windows moves it to the active desktop."""
+        screen = QGuiApplication.primaryScreen()
+        if screen is not None:
+            self.setGeometry(screen.geometry())
+        self.hide()
+        self.show()
+        apply_macos_fullscreen_overlay_behavior(self)
+        self.raise_()
+        self.activateWindow()
+
     def update_state(self, state: TimerState, remaining_seconds: int, progress: float) -> None:
         """Sync badge, countdown text, progress track, and active vs ready controls."""
         if state == TimerState.LONG_BREAK:

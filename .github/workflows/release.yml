@@ -63,7 +63,7 @@ jobs:
       - name: Run verification harness
         run: python scripts/verify.py
 
-      - name: Build macOS app bundle
+      - name: Build macOS app bundle and DMG
         run: |
           pyinstaller --noconfirm --clean --windowed --onedir --name Fovea \
             --icon assets/fovea.ico \
@@ -73,12 +73,23 @@ jobs:
             --hidden-import AppKit \
             --hidden-import objc \
             main.py
-          ditto -c -k --sequesterRsrc --keepParent dist/Fovea.app dist/Fovea-macOS.zip
+
+          PLIST="dist/Fovea.app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Delete :NSAppleEventsUsageDescription" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :NSAppleEventsUsageDescription string Fovea uses Automation to fullscreen your active study window and minimize distractions during focus sessions." "$PLIST"
+          /usr/libexec/PlistBuddy -c "Delete :LSUIElement" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :LSUIElement bool true" "$PLIST"
+
+          rm -rf dist/dmg_stage
+          mkdir -p dist/dmg_stage
+          cp -R dist/Fovea.app dist/dmg_stage/
+          ln -s /Applications dist/dmg_stage/Applications
+          hdiutil create -volname "Fovea" -srcfolder dist/dmg_stage -ov -format UDZO dist/Fovea-macOS.dmg
 
       - uses: actions/upload-artifact@v4
         with:
           name: Fovea-macOS
-          path: dist/Fovea-macOS.zip
+          path: dist/Fovea-macOS.dmg
 
   publish-release:
     needs: [build-windows, build-macos]
@@ -93,4 +104,4 @@ jobs:
         with:
           files: |
             artifacts/Fovea-Windows/Fovea-Windows.zip
-            artifacts/Fovea-macOS/Fovea-macOS.zip
+            artifacts/Fovea-macOS/Fovea-macOS.dmg

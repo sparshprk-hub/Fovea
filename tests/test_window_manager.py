@@ -248,3 +248,48 @@ def test_macos_adapter_ax_fullscreen_non_fullscreen_and_polite_close(monkeypatch
     wm.track_active_window()
     wm.enter_focus_mode()
     assert wm.target_entered_fullscreen is False
+
+
+def test_virtual_desktop_switch_pauses_focus_and_resumes_on_return() -> None:
+    chrome = WindowInfo(10, "NotebookLM", "Chrome_WidgetWin_1", 2001, WINDOWED)
+    adapter = MockWin32Adapter(windows=[chrome], foreground_hwnd=10, monitor_rect=MONITOR)
+    wm = WindowManager(adapter=adapter, schedule_fn=_sync_sched)
+
+    wm.enter_focus_mode()
+    assert wm.target_entered_fullscreen is True
+
+    exits: list[bool] = []
+    restores: list[bool] = []
+
+    # User switches to a different virtual desktop (window stays fullscreen on old desktop)
+    adapter.off_desktop_hwnds.add(10)
+    wm.poll_focus_state(
+        is_focus_active=True,
+        is_paused_out=False,
+        strict_focus=True,
+        on_manual_exit=lambda: exits.append(True),
+        on_fullscreen_restored=lambda: restores.append(True),
+    )
+    assert exits == [True]
+    assert restores == []
+
+    # While still on another virtual desktop, paused_out must NOT resume prematurely
+    wm.poll_focus_state(
+        is_focus_active=False,
+        is_paused_out=True,
+        strict_focus=True,
+        on_manual_exit=lambda: exits.append(True),
+        on_fullscreen_restored=lambda: restores.append(True),
+    )
+    assert restores == []
+
+    # User switches back to the focus virtual desktop -> resumes
+    adapter.off_desktop_hwnds.remove(10)
+    wm.poll_focus_state(
+        is_focus_active=False,
+        is_paused_out=True,
+        strict_focus=True,
+        on_manual_exit=lambda: exits.append(True),
+        on_fullscreen_restored=lambda: restores.append(True),
+    )
+    assert restores == [True]

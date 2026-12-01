@@ -23,13 +23,13 @@ A calm, distraction-free desktop focus timer for **Windows 10/11** and **macOS**
 ---
 
 ## Download & Run (macOS)
-1. Download `Fovea-macOS.zip` from the latest GitHub Release and unzip it.
-2. Drag **`Fovea.app`** into your **Applications** folder.
+1. Download `Fovea-macOS.dmg` from the latest GitHub Release and open it.
+2. Drag **`Fovea.app`** into the **Applications** shortcut inside the installer window.
 3. If macOS Gatekeeper blocks the unsigned app on first launch, run:
    ```bash
    xattr -cr /Applications/Fovea.app
    ```
-4. Grant Accessibility permission in **System Settings → Privacy & Security → Accessibility** so Fovea can manage window focus and fullscreen state.
+4. When prompted on your first focus session, grant Accessibility permission in **System Settings → Privacy & Security → Accessibility** so Fovea can manage window focus and fullscreen state (the timer still runs gracefully if skipped).
 
 *(Settings, stats, and logs are saved in `~/Library/Application Support/Fovea`.)*
 

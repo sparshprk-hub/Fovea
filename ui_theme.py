@@ -74,7 +74,7 @@ def shared_qss() -> str:
         color: {TEXT_MUTED};
         font-size: 12px;
     }}
-    QComboBox, QSpinBox {{
+    QComboBox, QSpinBox, QLineEdit {{
         background-color: {SURFACE_OBSIDIAN};
         color: {TEXT_PRIMARY};
         border: 1px solid {BORDER_SUBTLE_QSS};
@@ -82,7 +82,7 @@ def shared_qss() -> str:
         padding: 6px 10px;
         min-height: 20px;
     }}
-    QComboBox:focus, QSpinBox:focus {{
+    QComboBox:focus, QSpinBox:focus, QLineEdit:focus {{
         border: 1px solid {ACCENT_FOCUS};
     }}
     QComboBox::drop-down {{

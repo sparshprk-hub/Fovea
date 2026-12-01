@@ -17,7 +17,7 @@ Cross-platform lightweight desktop focus timer (**Fovea**) for Windows 10/11 and
 - `ui_settings.py`: Dark-themed settings dialog (`SettingsDialog`) with duration validation.
 - `main.py`: Application bootstrap, `--debug` logging, `SetCurrentProcessExplicitAppUserModelID("Sparsh.Fovea.App")` (guarded), `QLocalServer`/`QLocalSocket` single-instance lock, `QSystemTrayIcon`, global hotkeys (guarded on `win32`), and event wiring.
 - `scripts/build_exe.py`: Builds `dist/Fovea/Fovea.exe` and `dist/Fovea-Windows.zip` with PyInstaller.
-- `.github/workflows/release.yml`: Tag-triggered (`v*`) CI workflow building and releasing `Fovea-Windows.zip` and `Fovea-macOS.zip`.
+- `.github/workflows/release.yml`: Tag-triggered (`v*`) CI workflow building and releasing `Fovea-Windows.zip` and `Fovea-macOS.dmg`.
 
 ## Strict Engineering Guardrails
 1. **Never block the Qt event loop:** Use `QTimer.singleShot` (or injected scheduler in `WindowManager`), never `time.sleep()` in application/UI modules.

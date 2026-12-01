@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QSpinBox,
     QVBoxLayout,
@@ -174,3 +175,82 @@ class SettingsDialog(QDialog):
         updated.close_window_on_end = self.close_window_checkbox.isChecked()
         updated.mute_sounds = self.mute_checkbox.isChecked()
         return updated
+
+
+def parse_custom_minutes(raw: object) -> int | None:
+    """Parse an integer duration and clamp to [MIN_FOCUS_MINUTES, MAX_FOCUS_MINUTES]."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        value = int(text)
+    except ValueError:
+        return None
+    return max(MIN_FOCUS_MINUTES, min(MAX_FOCUS_MINUTES, value))
+
+
+class CustomTimerDialog(QDialog):
+    """Focused modal for starting a custom-length focus block safely."""
+
+    def __init__(self, default_minutes: int = 25, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Fovea — Custom Timer")
+        self.setMinimumWidth(340)
+        self.setModal(True)
+        self.setStyleSheet(shared_qss())
+
+        clamped_default = max(MIN_FOCUS_MINUTES, min(MAX_FOCUS_MINUTES, int(default_minutes)))
+        self.selected_minutes: int | None = None
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setSpacing(12)
+
+        heading = QLabel("Custom Focus Timer", self)
+        heading.setFont(make_font(16, QFont.Weight.DemiBold))
+        layout.addWidget(heading)
+
+        subtitle = QLabel(
+            f"Enter duration in minutes ({MIN_FOCUS_MINUTES}–{MAX_FOCUS_MINUTES}):",
+            self,
+        )
+        subtitle.setObjectName("MutedLabel")
+        layout.addWidget(subtitle)
+
+        self.minutes_input = QLineEdit(str(clamped_default), self)
+        self.minutes_input.setPlaceholderText("Minutes (e.g. 45)")
+        self.minutes_input.selectAll()
+        self.minutes_input.returnPressed.connect(self._on_start_clicked)
+        layout.addWidget(self.minutes_input)
+
+        self.error_label = QLabel("", self)
+        self.error_label.setStyleSheet("color: #E06C75; font-size: 12px;")
+        self.error_label.hide()
+        layout.addWidget(self.error_label)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        self.cancel_btn = QPushButton("Cancel", self)
+        self.cancel_btn.clicked.connect(self.reject)
+
+        self.start_btn = QPushButton("Start Focus", self)
+        self.start_btn.setObjectName("PrimaryButton")
+        self.start_btn.setDefault(True)
+        self.start_btn.clicked.connect(self._on_start_clicked)
+
+        btn_row.addWidget(self.cancel_btn)
+        btn_row.addWidget(self.start_btn)
+        layout.addLayout(btn_row)
+
+    def _on_start_clicked(self) -> None:
+        parsed = parse_custom_minutes(self.minutes_input.text())
+        if parsed is None:
+            self.error_label.setText(
+                f"Enter a whole number ({MIN_FOCUS_MINUTES}–{MAX_FOCUS_MINUTES} min)."
+            )
+            self.error_label.show()
+            return
+        self.selected_minutes = parsed
+        self.accept()

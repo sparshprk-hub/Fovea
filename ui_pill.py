@@ -94,6 +94,8 @@ class FloatingPill(QWidget):
 
     pause_resume_clicked = Signal()
     stop_clicked = Signal()
+    clicked = Signal()
+    context_menu_requested = Signal()
     position_changed = Signal(int, int)
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -330,6 +332,10 @@ class FloatingPill(QWidget):
             self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             event.accept()
             return
+        if event.button() == Qt.MouseButton.RightButton:
+            self.context_menu_requested.emit()
+            event.accept()
+            return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
@@ -348,6 +354,8 @@ class FloatingPill(QWidget):
             if self._drag_moved:
                 self.clamp_to_screen()
                 self.position_changed.emit(self.x(), self.y())
+            else:
+                self.clicked.emit()
             event.accept()
             return
         super().mouseReleaseEvent(event)
